@@ -1,4 +1,184 @@
+// Package carrito gestiona el carrito de compras del cliente: agregar
+// ítems, calcular subtotales, aplicar cupones de descuento y el IVA (15%).
+// Los structs ItemCarrito y Carrito encapsulan sus atributos (privados) y se
+// manipulan exclusivamente mediante métodos públicos (Unidades 2.1 y 2.2).
 package carrito
 
-// Módulo de gestión de carrito y cálculo de precios/descuentos.
-// Funciones planificadas: AgregarItem, CalcularSubtotal, CalcularTotal.
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
+)
+
+// ivaPorcentaje es el Impuesto al Valor Agregado vigente que se aplica sobre
+// la base imponible (subtotal ya descontado) en cada checkout.
+const ivaPorcentaje = 0.15
+
+// ItemCarrito representa una línea del carrito de compras: el producto
+// seleccionado y la cantidad solicitada. Sus atributos son privados y se
+// exponen mediante Getters.
+type ItemCarrito struct {
+	producto *catalogo.Producto
+	cantidad int
+}
+
+// NewItemCarrito construye un ItemCarrito validando que el producto exista,
+// que la cantidad sea positiva y que haya stock suficiente en el catálogo
+// para cubrirla (regla de negocio heredada del AA1).
+func NewItemCarrito(producto *catalogo.Producto, cantidad int) (*ItemCarrito, error) {
+	if producto == nil {
+		return nil, errors.New("el producto no puede ser nulo")
+	}
+	if cantidad <= 0 {
+		return nil, fmt.Errorf("la cantidad (%d) debe ser mayor a 0", cantidad)
+	}
+	if producto.GetStock() < cantidad {
+		return nil, fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d",
+			producto.GetNombre(), producto.GetStock(), cantidad)
+	}
+	return &ItemCarrito{producto: producto, cantidad: cantidad}, nil
+}
+
+// GetProducto retorna el producto asociado a esta línea del carrito.
+func (i *ItemCarrito) GetProducto() *catalogo.Producto { return i.producto }
+
+// GetCantidad retorna la cantidad solicitada de este producto.
+func (i *ItemCarrito) GetCantidad() int { return i.cantidad }
+
+// SetCantidad ajusta la cantidad de un ítem ya agregado, validando que la
+// nueva cantidad sea positiva y no supere el stock disponible del producto.
+func (i *ItemCarrito) SetCantidad(nuevaCantidad int) error {
+	if nuevaCantidad <= 0 {
+		return fmt.Errorf("la cantidad (%d) debe ser mayor a 0", nuevaCantidad)
+	}
+	if i.producto.GetStock() < nuevaCantidad {
+		return fmt.Errorf("stock insuficiente para %q: disponible %d", i.producto.GetNombre(), i.producto.GetStock())
+	}
+	i.cantidad = nuevaCantidad
+	return nil
+}
+
+// Subtotal calcula el importe de la línea: precio unitario * cantidad.
+func (i *ItemCarrito) Subtotal() float64 {
+	return i.producto.GetPrecio() * float64(i.cantidad)
+}
+
+// Carrito agrupa los ítems seleccionados por el cliente y el cupón de
+// descuento aplicado, si lo hubiera. Los ítems se almacenan en un slice para
+// conservar el orden de selección (Unidad 2.1 - Estructuras de Datos).
+type Carrito struct {
+	items []*ItemCarrito
+	cupon string
+}
+
+// NewCarrito crea un carrito vacío, sin cupón aplicado.
+func NewCarrito() *Carrito {
+	return &Carrito{items: make([]*ItemCarrito, 0)}
+}
+
+// AgregarItem valida stock y cantidad mediante NewItemCarrito y añade el
+// nuevo ítem al slice interno del carrito.
+func (c *Carrito) AgregarItem(producto *catalogo.Producto, cantidad int) error {
+	item, err := NewItemCarrito(producto, cantidad)
+	if err != nil {
+		return err
+	}
+	c.items = append(c.items, item)
+	return nil
+}
+
+// GetItems retorna una copia del slice de ítems del carrito, evitando que
+// quien llama pueda mutar el estado interno directamente (encapsulación).
+func (c *Carrito) GetItems() []*ItemCarrito {
+	return slices.Clone(c.items)
+}
+
+// GetCupon retorna el código de cupón actualmente aplicado ("" si ninguno).
+func (c *Carrito) GetCupon() string { return c.cupon }
+
+// SetCupon normaliza y valida el código de cupón ingresado mediante un
+// switch (Unidad 1.2 - condicionales). Un código vacío significa "sin cupón".
+func (c *Carrito) SetCupon(codigo string) error {
+	codigoNormalizado := strings.ToLower(strings.TrimSpace(codigo))
+	switch codigoNormalizado {
+	case "", "desc10", "desc20", "bienvenida":
+		c.cupon = codigoNormalizado
+		return nil
+	default:
+		return fmt.Errorf("el cupón %q no es válido (usa desc10, desc20, bienvenida o déjalo vacío)", codigo)
+	}
+}
+
+// EstaVacio indica si el carrito no contiene ítems; se usa para validar que
+// no se finalice una compra ni un checkout sin productos seleccionados.
+func (c *Carrito) EstaVacio() bool {
+	return len(c.items) == 0
+}
+
+// CalcularSubtotal recorre (for) los ítems del carrito acumulando el
+// subtotal de cada línea (precio * cantidad).
+func (c *Carrito) CalcularSubtotal() float64 {
+	var subtotal float64
+	for _, item := range c.items {
+		subtotal += item.Subtotal()
+	}
+	return subtotal
+}
+
+// CalcularDescuento aplica, mediante un switch, el porcentaje de descuento
+// correspondiente al cupón activo sobre el subtotal recibido.
+func (c *Carrito) CalcularDescuento(subtotal float64) float64 {
+	switch c.cupon {
+	case "desc10":
+		return subtotal * 0.10
+	case "desc20":
+		return subtotal * 0.20
+	case "bienvenida":
+		return subtotal * 0.05
+	default:
+		return 0
+	}
+}
+
+// CalcularIVA calcula el Impuesto al Valor Agregado (15%) sobre la base
+// imponible recibida (subtotal ya descontado el cupón).
+func (c *Carrito) CalcularIVA(baseImponible float64) float64 {
+	return baseImponible * ivaPorcentaje
+}
+
+// CalcularTotal compone subtotal, descuento del cupón e IVA para obtener el
+// monto final a cobrar en el checkout. Retorna los cuatro valores para que
+// el llamador pueda mostrarlos en el comprobante de la orden.
+func (c *Carrito) CalcularTotal() (subtotal, descuento, iva, total float64) {
+	subtotal = c.CalcularSubtotal()
+	descuento = c.CalcularDescuento(subtotal)
+	baseImponible := subtotal - descuento
+	iva = c.CalcularIVA(baseImponible)
+	total = baseImponible + iva
+	return subtotal, descuento, iva, total
+}
+
+// VaciarCarrito limpia los ítems y el cupón aplicado; se usa justo después
+// de concretar una compra para dejar el carrito listo para una nueva venta.
+func (c *Carrito) VaciarCarrito() {
+	c.items = make([]*ItemCarrito, 0)
+	c.cupon = ""
+}
+
+// Resumir implementa la interfaz Mostrable (definida en cmd/main.go),
+// retornando una descripción legible en consola del estado actual del
+// carrito: cantidad de ítems, cupón aplicado y montos calculados.
+func (c *Carrito) Resumir() string {
+	subtotal, descuento, iva, total := c.CalcularTotal()
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Carrito con %d ítem(s)", len(c.items))
+	if c.cupon != "" {
+		fmt.Fprintf(&sb, " | Cupón: %s", c.cupon)
+	}
+	fmt.Fprintf(&sb, " | Subtotal: $%.2f | Descuento: $%.2f | IVA(15%%): $%.2f | Total: $%.2f",
+		subtotal, descuento, iva, total)
+	return sb.String()
+}
