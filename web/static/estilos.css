@@ -290,6 +290,12 @@ td.acciones-tabla .boton { padding: 0.4rem 0.7rem; font-size: 0.85rem; }
 .relleno { background: var(--acento, var(--marca)); height: 100%; border-radius: 999px; transition: width 0.5s ease-out; }
 .alerta-stock { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0; border-bottom: 1px solid var(--borde); font-size: 0.9rem; }
 .alerta-stock:last-child { border-bottom: none; }
+.evento { display: flex; align-items: center; gap: 0.65rem; padding: 0.45rem 0; border-bottom: 1px solid var(--borde); font-size: 0.88rem; }
+.evento:last-child { border-bottom: none; }
+.evento-icono { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--tinte); color: var(--acento); flex-shrink: 0; }
+.evento-icono .icono { width: 15px; height: 15px; }
+.evento-detalle { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.titulo-nota { font-weight: 400; margin-left: 0.5rem; }
 
 /* ---------- Concurrencia ---------- */
 .pasos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1rem; }

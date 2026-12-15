@@ -151,6 +151,24 @@ type ReporteIngresosDTO struct {
 	IngresosPorCategoria  map[string]float64 `json:"ingresos_por_categoria"`
 }
 
+// ---------- Eventos ----------
+
+// EventoDTO representa un evento procesado por el bus de eventos.
+type EventoDTO struct {
+	Tipo       string    `json:"tipo"`
+	Fecha      time.Time `json:"fecha"`
+	Referencia string    `json:"referencia,omitempty"`
+	Detalle    string    `json:"detalle"`
+	Monto      float64   `json:"monto,omitempty"`
+}
+
+// ActividadDTO es la respuesta de GET /api/eventos.
+type ActividadDTO struct {
+	TotalProcesados int            `json:"total_procesados"`
+	PorTipo         map[string]int `json:"por_tipo"`
+	Recientes       []EventoDTO    `json:"recientes"`
+}
+
 // ---------- Conversión dominio -> DTO ----------
 
 func nuevoProductoDTO(p *catalogo.Producto) ProductoDTO {

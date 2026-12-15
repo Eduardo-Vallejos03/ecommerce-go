@@ -509,11 +509,14 @@ function verOrden(id, fila) {
 }
 
 // ====================================================================
-// Reportes — GET /api/reportes/ingresos (+ alertas de stock con GET /api/productos)
+// Reportes — GET /api/reportes/ingresos, GET /api/eventos
+// (+ alertas de stock con GET /api/productos)
 // ====================================================================
 
 async function cargarReporte() {
-  const [r, productos] = await Promise.all([api("GET", "/api/reportes/ingresos"), api("GET", "/api/productos")]);
+  const [r, productos, actividad] = await Promise.all([
+    api("GET", "/api/reportes/ingresos"), api("GET", "/api/productos"), api("GET", "/api/eventos?limite=8"),
+  ]);
 
   const indicador = (nombreIcono, tono, etiqueta, valor) =>
     h("div", { clase: `panel indicador tono-${tono}` },
@@ -551,6 +554,26 @@ async function cargarReporte() {
       )),
   );
 
+  // Eventos que el servidor procesó en segundo plano (bus de eventos con
+  // canales y goroutines): órdenes confirmadas, pagos rechazados y stock bajo.
+  const ESTILO_EVENTO = {
+    orden_confirmada: { icono: "verificado", tono: "verde" },
+    pago_rechazado: { icono: "alerta", tono: "rosa" },
+    stock_bajo: { icono: "caja", tono: "ambar" },
+  };
+  const panelActividad = h("div", { clase: "panel" },
+    h("h2", {}, "Actividad reciente", h("span", { clase: "tenue pequeno titulo-nota" }, `${actividad.total_procesados} eventos procesados`)),
+    actividad.recientes.length === 0
+      ? vacio("rayo", "Sin actividad", "Los eventos aparecen aquí al confirmar compras.")
+      : actividad.recientes.map((e) => {
+        const estilo = ESTILO_EVENTO[e.tipo] || { icono: "rayo", tono: "pizarra" };
+        return h("div", { clase: `evento tono-${estilo.tono}` },
+          h("span", { clase: "evento-icono" }, icono(estilo.icono)),
+          h("span", { clase: "evento-detalle" }, e.detalle),
+          h("span", { clase: "tenue pequeno" }, new Date(e.fecha).toLocaleTimeString("es-EC")));
+      }),
+  );
+
   $("#reporte").replaceChildren(
     h("div", { clase: "indicadores" },
       indicador("tendencia", "verde", "Ingresos totales", dinero(r.ingresos_totales)),
@@ -562,7 +585,7 @@ async function cargarReporte() {
       barras("Ingresos por método de pago (con IVA)", r.ingresos_por_metodo_pago, (m) => (m === "Transferencia" ? "cielo" : "verde")),
       barras("Ventas por categoría (sin IVA ni descuentos)", r.ingresos_por_categoria, (c) => estiloCategoria(c).tono),
     ),
-    alertas,
+    h("div", { clase: "dos-columnas" }, panelActividad, alertas),
   );
 }
 

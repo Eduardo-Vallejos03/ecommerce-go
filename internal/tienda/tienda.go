@@ -8,7 +8,10 @@
 // misma regla de negocio, en lugar de duplicarla en cada interfaz.
 //
 // Además, la Tienda administra los carritos de compra abiertos de todos los
-// clientes del servidor web, cada uno protegido por su propio mutex.
+// clientes del servidor web, cada uno protegido por su propio mutex, y
+// publica eventos (orden confirmada, pago rechazado, stock bajo) en un bus
+// asíncrono (internal/eventos) para que otros componentes reaccionen sin
+// retrasar la compra.
 package tienda
 
 import (
@@ -20,8 +23,13 @@ import (
 
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/carrito"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/eventos"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/ordenes"
 )
+
+// UmbralStockBajo es la cantidad de unidades a partir de la cual, tras una
+// venta, se publica un evento de stock bajo.
+const UmbralStockBajo = 5
 
 // ErrCarritoNoEncontrado se retorna cuando se solicita un carrito cuyo id no
 // existe. Es un error "centinela": quien llama puede detectarlo con
@@ -48,6 +56,10 @@ type Tienda struct {
 	// que clientes distintos no se bloquean entre sí.
 	muCarritos sync.RWMutex
 	carritos   map[string]*entradaCarrito
+
+	// publicador recibe los eventos de la tienda. Es opcional: si es nil
+	// (por ejemplo, en la interfaz de consola) no se publica nada.
+	publicador eventos.Publicador
 }
 
 // NewTienda construye una Tienda sobre el inventario recibido, con un
@@ -69,6 +81,20 @@ func (t *Tienda) GetInventario() *catalogo.Inventario { return t.inventario }
 // GetHistorial retorna el historial de órdenes emitidas por la tienda.
 func (t *Tienda) GetHistorial() *ordenes.HistorialOrdenes { return t.historial }
 
+// SetPublicadorEventos conecta la tienda con un bus de eventos. Debe
+// llamarse al configurar la tienda, antes de empezar a atender solicitudes,
+// porque el campo no está protegido por un mutex.
+func (t *Tienda) SetPublicadorEventos(p eventos.Publicador) { t.publicador = p }
+
+// publicar envía un evento al bus si la tienda tiene uno conectado. Publicar
+// no bloquea, así que puede llamarse mientras se tiene tomado el mutex de un
+// carrito sin retrasar a los demás clientes.
+func (t *Tienda) publicar(e eventos.Evento) {
+	if t.publicador != nil {
+		t.publicador.Publicar(e)
+	}
+}
+
 // Checkout cierra la compra de un carrito de forma ATÓMICA: o se completa
 // todo (stock descontado + pago cobrado + orden registrada) o no cambia
 // nada. Sigue el patrón "reservar → cobrar → liberar o confirmar":
@@ -82,6 +108,9 @@ func (t *Tienda) GetHistorial() *ordenes.HistorialOrdenes { return t.historial }
 //     reservado (ReponerStockLote) para que otros clientes puedan comprarlo.
 //  4. Confirmar: si el pago se aprueba, registra la orden en el historial
 //     y vacía el carrito.
+//
+// Al final publica eventos en el bus (orden confirmada o pago rechazado, y
+// stock bajo) que se procesan en segundo plano, en otras goroutines.
 //
 // Corrección de bug: antes el checkout cobraba primero y descontaba el stock
 // después, producto por producto; si el stock no alcanzaba, el cliente ya
@@ -109,6 +138,11 @@ func (t *Tienda) Checkout(c *carrito.Carrito, pago ordenes.MetodoPago) (*ordenes
 	// 2. Cobrar (NewOrden procesa el pago de forma polimórfica).
 	orden, err := ordenes.NewOrden(c, pago)
 	if err != nil {
+		if errors.Is(err, ordenes.ErrPagoRechazado) {
+			_, _, _, total := c.CalcularTotal()
+			t.publicar(eventos.Evento{Tipo: eventos.PagoRechazado, Monto: total,
+				Detalle: fmt.Sprintf("pago con %s rechazado por $%.2f", pago.Nombre(), total)})
+		}
 		// 3. Liberar el stock reservado porque el pago no se concretó.
 		if errReponer := t.inventario.ReponerStockLote(cantidades); errReponer != nil {
 			return nil, errors.Join(err, fmt.Errorf("además no se pudo reponer el stock: %w", errReponer))
@@ -121,7 +155,34 @@ func (t *Tienda) Checkout(c *carrito.Carrito, pago ordenes.MetodoPago) (*ordenes
 		return nil, fmt.Errorf("el pago fue aprobado pero no se pudo registrar la orden: %w", err)
 	}
 	c.VaciarCarrito()
+
+	t.publicar(eventos.Evento{Tipo: eventos.OrdenConfirmada, Referencia: orden.GetID(), Monto: orden.GetTotal(),
+		Detalle: fmt.Sprintf("orden %s confirmada por $%.2f (%s)", orden.GetID()[:8], orden.GetTotal(), orden.GetMetodoPago())})
+	t.avisarStockBajo(cantidades)
 	return orden, nil
+}
+
+// avisarStockBajo publica un evento por cada producto vendido que quedó con
+// UmbralStockBajo unidades o menos.
+func (t *Tienda) avisarStockBajo(cantidades map[string]int) {
+	for id := range cantidades {
+		p, err := t.inventario.BuscarPorID(id)
+		if err != nil {
+			continue // el producto pudo eliminarse justo después de la venta
+		}
+		if stock := p.GetStock(); stock <= UmbralStockBajo {
+			var detalle string
+			switch stock {
+			case 0:
+				detalle = fmt.Sprintf("%s se agotó", p.GetNombre())
+			case 1:
+				detalle = fmt.Sprintf("queda 1 unidad de %s", p.GetNombre())
+			default:
+				detalle = fmt.Sprintf("quedan %d unidades de %s", stock, p.GetNombre())
+			}
+			t.publicar(eventos.Evento{Tipo: eventos.StockBajo, Referencia: id, Detalle: detalle})
+		}
+	}
 }
 
 // CrearCarrito abre un carrito vacío para un nuevo cliente y retorna su

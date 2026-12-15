@@ -6,6 +6,10 @@
 // Tienda. Por eso el inventario, el historial y los carritos están
 // protegidos con mutex (ver internal/catalogo, internal/ordenes e
 // internal/tienda).
+//
+// Además, el servidor arranca un bus de eventos (internal/eventos): cada
+// suscriptor (auditoría y correo simulado) procesa en su propia goroutine
+// los eventos que publica la tienda, comunicándose por canales.
 package main
 
 import (
@@ -22,6 +26,7 @@ import (
 
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/api"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/eventos"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/web"
 )
@@ -39,8 +44,25 @@ func main() {
 		log.Fatalf("no se pudo iniciar la tienda: %v", err)
 	}
 
+	// Bus de eventos: una goroutine por suscriptor. Tiene su propio context
+	// (no el de la señal de apagado) para seguir funcionando mientras el
+	// servidor HTTP termina las compras en curso, que todavía publican
+	// eventos; se detiene después.
+	auditoria := eventos.NewAuditoria(log.Default(), 50)
+	correo := eventos.NewNotificadorCorreo(log.Default(), 50*time.Millisecond)
+	bus, err := eventos.NewBus(1024, log.Default(), auditoria, correo)
+	if err != nil {
+		log.Fatalf("no se pudo crear el bus de eventos: %v", err)
+	}
+	ctxBus, detenerBus := context.WithCancel(context.Background())
+	defer detenerBus()
+	if err := bus.Iniciar(ctxBus); err != nil {
+		log.Fatalf("no se pudo iniciar el bus de eventos: %v", err)
+	}
+	miTienda.SetPublicadorEventos(bus)
+
 	// internal/api registra los servicios web REST (JSON) sobre la tienda.
-	servidorAPI := api.NewServidor(miTienda, log.Default())
+	servidorAPI := api.NewServidor(miTienda, auditoria, log.Default())
 
 	// Enrutador raíz: /api/ va a los servicios web y todo lo demás a la
 	// interfaz gráfica (archivos incrustados en el binario con go:embed).
@@ -87,6 +109,12 @@ func main() {
 		if err := servidor.Shutdown(ctxApagado); err != nil {
 			log.Printf("apagado forzado: %v", err)
 		}
+		// Ya no llegan compras: se detiene el bus y se espera a que sus
+		// goroutines terminen de procesar los eventos pendientes.
+		detenerBus()
+		bus.Esperar()
+		log.Printf("Bus de eventos detenido: %d eventos publicados, %d correos simulados enviados, %d descartados.",
+			bus.Publicados(), correo.Enviados(), bus.Descartados())
 		log.Println("Servidor detenido correctamente.")
 	}
 }

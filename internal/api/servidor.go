@@ -7,7 +7,8 @@
 //   - respuestas.go: lectura/escritura de JSON y traducción de errores a
 //     códigos HTTP.
 //   - dto.go:        DTOs (Data Transfer Objects) con etiquetas json.
-//   - productos.go, carritos.go, ordenes.go: handlers de cada recurso.
+//   - productos.go, carritos.go, ordenes.go, eventos.go: handlers de cada
+//     recurso.
 //
 // Concurrencia: net/http atiende cada solicitud en su propia goroutine, así
 // que los handlers se ejecutan en paralelo. Los handlers no guardan estado
@@ -21,23 +22,35 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/eventos"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
 )
+
+// FuenteEventos es lo que necesita la API para mostrar la actividad
+// reciente del bus de eventos (lo implementa eventos.Auditoria).
+type FuenteEventos interface {
+	Recientes(n int) []eventos.Evento
+	ConteoPorTipo() map[eventos.Tipo]int
+}
 
 // Servidor agrupa las dependencias que necesitan los handlers HTTP. Sus
 // campos son privados: se construye con NewServidor.
 type Servidor struct {
-	tienda *tienda.Tienda
-	logger *log.Logger
+	tienda  *tienda.Tienda
+	eventos FuenteEventos
+	logger  *log.Logger
 }
 
-// NewServidor construye un Servidor sobre la tienda indicada. Si logger es
-// nil se usa el logger estándar de Go.
-func NewServidor(t *tienda.Tienda, logger *log.Logger) *Servidor {
+// NewServidor construye un Servidor sobre la tienda indicada. fuente puede
+// ser nil (GET /api/eventos responderá una lista vacía); en ese caso debe
+// pasarse un nil literal, no un *eventos.Auditoria nil, porque una interfaz
+// que guarda un puntero nil no es igual a nil. Si logger es nil se usa el
+// logger estándar de Go.
+func NewServidor(t *tienda.Tienda, fuente FuenteEventos, logger *log.Logger) *Servidor {
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Servidor{tienda: t, logger: logger}
+	return &Servidor{tienda: t, eventos: fuente, logger: logger}
 }
 
 // Handler registra todas las rutas de la API y retorna el http.Handler
@@ -68,6 +81,9 @@ func (s *Servidor) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ordenes", s.listarOrdenes)
 	mux.HandleFunc("GET /api/ordenes/{id}", s.obtenerOrden)
 	mux.HandleFunc("GET /api/reportes/ingresos", s.reporteIngresos)
+
+	// 15. Actividad del bus de eventos (canales y goroutines)
+	mux.HandleFunc("GET /api/eventos", s.listarEventos)
 
 	// Cualquier otra ruta bajo /api/ responde 404 en JSON (en lugar del
 	// texto plano por defecto de net/http), para que los clientes siempre
