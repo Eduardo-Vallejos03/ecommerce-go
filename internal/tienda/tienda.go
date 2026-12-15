@@ -36,6 +36,11 @@ const UmbralStockBajo = 5
 // errors.Is (por ejemplo, el servidor web lo traduce a HTTP 404).
 var ErrCarritoNoEncontrado = errors.New("carrito no encontrado")
 
+// ErrProductoNoDisponible se retorna cuando un producto del carrito se
+// eliminó del catálogo antes de pagar. Es un conflicto (HTTP 409), no un
+// "no encontrado" (404): el carrito sí existe.
+var ErrProductoNoDisponible = errors.New("producto no disponible")
+
 // entradaCarrito asocia un carrito con el mutex que serializa las
 // operaciones sobre él. Se guarda por puntero en el map para que el mutex
 // nunca se copie.
@@ -132,6 +137,11 @@ func (t *Tienda) Checkout(c *carrito.Carrito, pago ordenes.MetodoPago) (*ordenes
 
 	// 1. Reservar el stock.
 	if err := t.inventario.DescontarStockLote(cantidades); err != nil {
+		if errors.Is(err, catalogo.ErrProductoNoEncontrado) {
+			// Se usa %v (y no %w) para la causa a propósito: así el error
+			// deja de "ser" ErrProductoNoEncontrado y la API no responde 404.
+			return nil, fmt.Errorf("%w: un producto del carrito ya no está en el catálogo (%v)", ErrProductoNoDisponible, err)
+		}
 		return nil, fmt.Errorf("no se pudo reservar el stock: %w", err)
 	}
 

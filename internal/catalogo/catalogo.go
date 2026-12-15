@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,42 @@ var (
 	ErrProductoNoEncontrado = errors.New("producto no encontrado")
 	ErrStockInsuficiente    = errors.New("stock insuficiente")
 )
+
+// Límites de negocio. Sin un máximo, un precio absurdo (por ejemplo 1e308)
+// hace que precio × cantidad dé +Inf, que no se puede serializar a JSON:
+// el carrito quedaba inservible y la API respondía con el cuerpo vacío.
+const (
+	PrecioMaximo = 1_000_000.0
+	StockMaximo  = 1_000_000
+)
+
+// validarPrecio exige 0 < precio ≤ PrecioMaximo. Se escribe como "si NO
+// está en el rango" porque NaN hace falsa cualquier comparación: con
+// "precio <= 0" un NaN pasaría la validación.
+func validarPrecio(precio float64) error {
+	if !(precio > 0 && precio <= PrecioMaximo) {
+		return fmt.Errorf("precio inválido (%s): el precio debe ser mayor a 0 y como máximo %.0f", formatearMonto(precio), PrecioMaximo)
+	}
+	return nil
+}
+
+// formatearMonto muestra un monto con 2 decimales, salvo valores enormes o
+// especiales (1e308, NaN, +Inf), que se muestran en notación científica
+// para que el mensaje de error siga siendo legible.
+func formatearMonto(valor float64) string {
+	if math.IsNaN(valor) || math.IsInf(valor, 0) || math.Abs(valor) >= 1e12 {
+		return fmt.Sprintf("%g", valor)
+	}
+	return fmt.Sprintf("%.2f", valor)
+}
+
+// validarStock exige 0 ≤ stock ≤ StockMaximo.
+func validarStock(stock int) error {
+	if stock < 0 || stock > StockMaximo {
+		return fmt.Errorf("stock inválido (%d): el stock no puede ser negativo ni mayor a %d", stock, StockMaximo)
+	}
+	return nil
+}
 
 // Producto representa un artículo del catálogo. Todos sus campos son
 // privados (encapsulación): solo son accesibles desde otros paquetes a
@@ -69,11 +106,11 @@ func NewProducto(nombre, categoria string, precio float64, stock int) (*Producto
 	if strings.TrimSpace(categoria) == "" {
 		return nil, errors.New("la categoría del producto no puede estar vacía")
 	}
-	if precio <= 0 {
-		return nil, errors.New("el precio debe ser mayor a 0")
+	if err := validarPrecio(precio); err != nil {
+		return nil, err
 	}
-	if stock < 0 {
-		return nil, errors.New("el stock no puede ser negativo")
+	if err := validarStock(stock); err != nil {
+		return nil, err
 	}
 
 	return &Producto{
@@ -112,8 +149,8 @@ func (p *Producto) GetStock() int {
 // "el precio debe ser mayor a 0". Retorna un error de negocio si la
 // validación falla, sin mutar el estado interno.
 func (p *Producto) SetPrecio(nuevoPrecio float64) error {
-	if nuevoPrecio <= 0 {
-		return fmt.Errorf("precio inválido (%.2f): debe ser mayor a 0", nuevoPrecio)
+	if err := validarPrecio(nuevoPrecio); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -124,8 +161,8 @@ func (p *Producto) SetPrecio(nuevoPrecio float64) error {
 // SetStock reemplaza el stock disponible del producto validando la regla de
 // negocio "el stock no puede ser negativo".
 func (p *Producto) SetStock(nuevoStock int) error {
-	if nuevoStock < 0 {
-		return fmt.Errorf("stock inválido (%d): no puede ser negativo", nuevoStock)
+	if err := validarStock(nuevoStock); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -142,11 +179,15 @@ func (p *Producto) Actualizar(nuevoPrecio *float64, nuevoStock *int) error {
 	if nuevoPrecio == nil && nuevoStock == nil {
 		return errors.New("debe indicarse al menos un campo a actualizar (precio o stock)")
 	}
-	if nuevoPrecio != nil && *nuevoPrecio <= 0 {
-		return fmt.Errorf("precio inválido (%.2f): debe ser mayor a 0", *nuevoPrecio)
+	if nuevoPrecio != nil {
+		if err := validarPrecio(*nuevoPrecio); err != nil {
+			return err
+		}
 	}
-	if nuevoStock != nil && *nuevoStock < 0 {
-		return fmt.Errorf("stock inválido (%d): no puede ser negativo", *nuevoStock)
+	if nuevoStock != nil {
+		if err := validarStock(*nuevoStock); err != nil {
+			return err
+		}
 	}
 
 	p.mu.Lock()
@@ -235,8 +276,14 @@ func (inv *Inventario) ListarTodos() []*Producto {
 
 	// El ordenamiento usa solo el nombre (inmutable), por eso puede hacerse
 	// fuera del candado.
+	// Se ordena por nombre y, si dos productos se llaman igual, por id. Sin
+	// ese desempate el orden dependía del recorrido del map (que en Go es
+	// aleatorio) y el catálogo "saltaba" entre una consulta y otra.
 	slices.SortFunc(lista, func(a, b *Producto) int {
-		return strings.Compare(a.nombre, b.nombre)
+		if c := strings.Compare(a.nombre, b.nombre); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
 	})
 	return lista
 }

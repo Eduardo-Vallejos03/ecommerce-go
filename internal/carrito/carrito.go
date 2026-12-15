@@ -64,7 +64,9 @@ func (i *ItemCarrito) SetCantidad(nuevaCantidad int) error {
 
 // Subtotal calcula el importe de la línea: precio unitario * cantidad.
 func (i *ItemCarrito) Subtotal() float64 {
-	return i.producto.GetPrecio() * float64(i.cantidad)
+	// Se redondea a centavos: en punto flotante 4.20 × 3 = 12.600000000000001,
+	// y ese valor se veía tal cual en el JSON de la API.
+	return redondear(i.producto.GetPrecio() * float64(i.cantidad))
 }
 
 // Carrito agrupa los ítems seleccionados por el cliente y el cupón de

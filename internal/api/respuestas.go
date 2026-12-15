@@ -19,15 +19,21 @@ const tamanoMaximoCuerpo = 1 << 20
 
 // escribirJSON serializa valor a JSON (encoding/json) y lo envía con el
 // código de estado indicado.
+//
+// Primero se genera el JSON completo en memoria y solo después se envía el
+// código de estado. Antes se enviaba el código primero: si la serialización
+// fallaba (por ejemplo, un monto +Inf), el cliente recibía "200 OK" con el
+// cuerpo vacío. Ahora recibe un 500 con un error en JSON.
 func escribirJSON(w http.ResponseWriter, estado int, valor any) {
+	cuerpo, err := json.MarshalIndent(valor, "", "  ")
+	if err != nil {
+		log.Printf("error al serializar la respuesta JSON: %v", err)
+		estado = http.StatusInternalServerError
+		cuerpo = []byte(`{"error": "error interno al generar la respuesta"}`)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(estado)
-	codificador := json.NewEncoder(w)
-	codificador.SetIndent("", "  ")
-	if err := codificador.Encode(valor); err != nil {
-		// Los encabezados ya se enviaron, solo queda registrar el problema.
-		log.Printf("error al serializar la respuesta JSON: %v", err)
-	}
+	_, _ = w.Write(append(cuerpo, '\n'))
 }
 
 // escribirError responde un error de negocio en formato JSON
@@ -46,7 +52,8 @@ func estadoHTTP(err error) int {
 		errors.Is(err, tienda.ErrCarritoNoEncontrado),
 		errors.Is(err, ordenes.ErrOrdenNoEncontrada):
 		return http.StatusNotFound // 404
-	case errors.Is(err, catalogo.ErrStockInsuficiente):
+	case errors.Is(err, catalogo.ErrStockInsuficiente),
+		errors.Is(err, tienda.ErrProductoNoDisponible):
 		return http.StatusConflict // 409
 	case errors.Is(err, ordenes.ErrPagoRechazado):
 		return http.StatusPaymentRequired // 402
