@@ -14,6 +14,7 @@ import (
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/carrito"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/ordenes"
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
 )
 
 // Mostrable es la interfaz que deben cumplir los tipos que se pueden
@@ -38,8 +39,14 @@ func main() {
 	lector := bufio.NewReader(os.Stdin)
 
 	inventario := construirCatalogoInicial()
+	// La Tienda compone el inventario y el historial de órdenes y centraliza
+	// el checkout atómico (internal/tienda).
+	miTienda, err := tienda.NewTienda(inventario)
+	if err != nil {
+		fmt.Println("No se pudo iniciar la tienda:", err)
+		return
+	}
 	miCarrito := carrito.NewCarrito()
-	historial := ordenes.NewHistorialOrdenes()
 
 	// Ciclo principal del programa: se repite hasta que el usuario elige
 	// la opción de salir (Unidad 1.3 - flujo iterativo).
@@ -58,9 +65,9 @@ func main() {
 		case 4:
 			verCarritoYCupon(lector, miCarrito)
 		case 5:
-			finalizarCompra(lector, inventario, miCarrito, historial)
+			finalizarCompra(lector, miTienda, miCarrito)
 		case 6:
-			verHistorial(historial)
+			verHistorial(miTienda.GetHistorial())
 		case 7:
 			administrarProducto(lector, inventario)
 		case 0:
@@ -259,11 +266,11 @@ func verCarritoYCupon(lector *bufio.Reader, c *carrito.Carrito) {
 	mostrarDetalle(c)
 }
 
-// finalizarCompra cierra la compra: pide un método de pago (demostrando
-// polimorfismo con la interfaz ordenes.MetodoPago), genera la Orden,
-// descuenta el stock vendido del inventario y registra la orden en el
-// historial. El carrito solo se vacía si todo el proceso fue exitoso.
-func finalizarCompra(lector *bufio.Reader, inventario *catalogo.Inventario, c *carrito.Carrito, historial *ordenes.HistorialOrdenes) {
+// finalizarCompra pide un método de pago (demostrando polimorfismo con la
+// interfaz ordenes.MetodoPago) y delega el cierre de la compra en
+// Tienda.Checkout, que reserva el stock, cobra y registra la orden de forma
+// atómica. El carrito solo se vacía si todo el proceso fue exitoso.
+func finalizarCompra(lector *bufio.Reader, t *tienda.Tienda, c *carrito.Carrito) {
 	if c.EstaVacio() {
 		fmt.Println("No puedes finalizar una compra con el carrito vacío.")
 		return
@@ -298,25 +305,13 @@ func finalizarCompra(lector *bufio.Reader, inventario *catalogo.Inventario, c *c
 		return
 	}
 
-	orden, err := ordenes.NewOrden(c, metodo)
+	// Checkout atómico: si falta stock o el pago es rechazado, no se cobra
+	// ni se modifica el inventario, y el carrito se conserva.
+	orden, err := t.Checkout(c, metodo)
 	if err != nil {
 		fmt.Println("No se pudo finalizar la compra:", err)
 		return
 	}
-
-	// Solo se descuenta el stock del catálogo tras aprobarse el pago.
-	for _, item := range orden.GetItems() {
-		if err := inventario.DescontarStock(item.GetProducto().GetID(), item.GetCantidad()); err != nil {
-			fmt.Println("Advertencia al actualizar inventario:", err)
-		}
-	}
-
-	if err := historial.RegistrarOrden(orden); err != nil {
-		fmt.Println("Error al registrar la orden en el historial:", err)
-		return
-	}
-
-	c.VaciarCarrito()
 
 	fmt.Println("\n¡Compra finalizada con éxito!")
 	mostrarDetalle(orden)

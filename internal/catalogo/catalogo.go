@@ -8,6 +8,7 @@ package catalogo
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -175,5 +176,73 @@ func (inv *Inventario) DescontarStock(id string, cantidad int) error {
 		return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidad)
 	}
 	p.stock -= cantidad
+	return nil
+}
+
+// DescontarStockLote descuenta en una sola operación "todo o nada" las
+// cantidades de varios productos (clave: id del producto, valor: unidades).
+// Se usa en el checkout para reservar el stock de todo el carrito antes de
+// cobrar.
+//
+// Funciona en dos fases para que el inventario nunca quede a medias:
+//  1. Validación: comprueba que cada producto exista, que la cantidad sea
+//     positiva y que haya stock suficiente, SIN modificar nada.
+//  2. Aplicación: solo si todas las validaciones pasaron, descuenta las
+//     unidades de cada producto.
+//
+// Así, si un solo producto del lote no tiene stock, ningún otro se descuenta
+// (corrige el bug en que se cobraba la compra completa aunque parte del
+// stock no pudiera descontarse).
+func (inv *Inventario) DescontarStockLote(cantidades map[string]int) error {
+	if len(cantidades) == 0 {
+		return errors.New("no hay productos para descontar del inventario")
+	}
+
+	// Los ids se recorren ordenados para que, si hay varios errores, siempre
+	// se reporte el mismo (el orden de un map en Go es aleatorio).
+	ids := slices.Sorted(maps.Keys(cantidades))
+
+	// Fase 1: validar todo el lote sin mutar el inventario.
+	for _, id := range ids {
+		cantidad := cantidades[id]
+		if cantidad <= 0 {
+			return fmt.Errorf("la cantidad a descontar del producto %s debe ser mayor a 0", id)
+		}
+		p, err := inv.BuscarPorID(id)
+		if err != nil {
+			return err
+		}
+		if p.stock < cantidad {
+			return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidad)
+		}
+	}
+
+	// Fase 2: todas las validaciones pasaron, se aplica el descuento.
+	for _, id := range ids {
+		inv.productos[id].stock -= cantidades[id]
+	}
+	return nil
+}
+
+// ReponerStockLote devuelve al inventario las unidades de un lote
+// previamente descontado con DescontarStockLote. Es la operación de
+// compensación del checkout: si el pago es rechazado, el stock reservado
+// se libera para que otros clientes puedan comprarlo.
+func (inv *Inventario) ReponerStockLote(cantidades map[string]int) error {
+	ids := slices.Sorted(maps.Keys(cantidades))
+
+	// Se valida todo el lote antes de reponer para mantener la misma
+	// garantía "todo o nada" que DescontarStockLote.
+	for _, id := range ids {
+		if cantidades[id] <= 0 {
+			return fmt.Errorf("la cantidad a reponer del producto %s debe ser mayor a 0", id)
+		}
+		if _, err := inv.BuscarPorID(id); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		inv.productos[id].stock += cantidades[id]
+	}
 	return nil
 }

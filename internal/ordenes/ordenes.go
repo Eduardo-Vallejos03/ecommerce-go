@@ -110,13 +110,48 @@ func (t *PagoTransferencia) ProcesarPago(monto float64) (string, error) {
 	return fmt.Sprintf("Transferencia desde la cuenta %s confirmada por $%.2f", t.cuenta, monto), nil
 }
 
+// LineaOrden es una "fotografía" inmutable de un ítem en el momento exacto
+// de la compra: guarda copias del id, nombre, categoría y precio unitario
+// del producto, en lugar de un puntero a él.
+//
+// Corrección de bug: antes la Orden guardaba punteros a los ítems del
+// carrito (y estos a *catalogo.Producto), por lo que si el administrador
+// cambiaba el precio de un producto después de la venta, el detalle de las
+// órdenes ya emitidas también cambiaba. Una factura no debe cambiar nunca.
+type LineaOrden struct {
+	productoID     string
+	nombre         string
+	categoria      string
+	precioUnitario float64
+	cantidad       int
+	subtotal       float64
+}
+
+// GetProductoID retorna el id del producto vendido en esta línea.
+func (l LineaOrden) GetProductoID() string { return l.productoID }
+
+// GetNombre retorna el nombre del producto tal como era al momento de la venta.
+func (l LineaOrden) GetNombre() string { return l.nombre }
+
+// GetCategoria retorna la categoría del producto al momento de la venta.
+func (l LineaOrden) GetCategoria() string { return l.categoria }
+
+// GetPrecioUnitario retorna el precio unitario cobrado (sin IVA).
+func (l LineaOrden) GetPrecioUnitario() float64 { return l.precioUnitario }
+
+// GetCantidad retorna las unidades vendidas en esta línea.
+func (l LineaOrden) GetCantidad() int { return l.cantidad }
+
+// GetSubtotal retorna precio unitario * cantidad de esta línea.
+func (l LineaOrden) GetSubtotal() float64 { return l.subtotal }
+
 // Orden representa el comprobante de una compra finalizada: ítems
 // adquiridos, montos calculados en el carrito y el comprobante emitido por
 // el MetodoPago utilizado en el checkout.
 type Orden struct {
 	id          string
 	fecha       time.Time
-	items       []*carrito.ItemCarrito
+	items       []LineaOrden
 	subtotal    float64
 	descuento   float64
 	iva         float64
@@ -141,6 +176,22 @@ func NewOrden(c *carrito.Carrito, pago MetodoPago) (*Orden, error) {
 
 	subtotal, descuento, iva, total := c.CalcularTotal()
 
+	// Se toma la "fotografía" de cada ítem ANTES de cobrar, copiando sus
+	// datos por valor para que la orden no dependa del catálogo.
+	itemsCarrito := c.GetItems()
+	lineas := make([]LineaOrden, 0, len(itemsCarrito))
+	for _, item := range itemsCarrito {
+		p := item.GetProducto()
+		lineas = append(lineas, LineaOrden{
+			productoID:     p.GetID(),
+			nombre:         p.GetNombre(),
+			categoria:      p.GetCategoria(),
+			precioUnitario: p.GetPrecio(),
+			cantidad:       item.GetCantidad(),
+			subtotal:       item.Subtotal(),
+		})
+	}
+
 	comprobante, err := pago.ProcesarPago(total)
 	if err != nil {
 		return nil, fmt.Errorf("pago rechazado (%s): %w", pago.Nombre(), err)
@@ -149,7 +200,7 @@ func NewOrden(c *carrito.Carrito, pago MetodoPago) (*Orden, error) {
 	return &Orden{
 		id:          uuid.NewString(),
 		fecha:       time.Now(),
-		items:       c.GetItems(),
+		items:       lineas,
 		subtotal:    subtotal,
 		descuento:   descuento,
 		iva:         iva,
@@ -165,8 +216,10 @@ func (o *Orden) GetID() string { return o.id }
 // GetFecha retorna la fecha y hora de emisión de la orden.
 func (o *Orden) GetFecha() time.Time { return o.fecha }
 
-// GetItems retorna una copia de los ítems adquiridos en esta orden.
-func (o *Orden) GetItems() []*carrito.ItemCarrito { return slices.Clone(o.items) }
+// GetItems retorna una copia de las líneas de la orden. Como LineaOrden se
+// copia por valor y sus campos son privados, quien llama no puede alterar
+// el detalle de la orden (encapsulación).
+func (o *Orden) GetItems() []LineaOrden { return slices.Clone(o.items) }
 
 // GetSubtotal retorna el subtotal (antes de descuento e IVA) de la orden.
 func (o *Orden) GetSubtotal() float64 { return o.subtotal }
@@ -189,8 +242,15 @@ func (o *Orden) GetComprobante() string { return o.comprobante }
 // Resumir implementa la interfaz Mostrable (definida en cmd/main.go),
 // retornando una descripción legible en consola de la orden emitida.
 func (o *Orden) Resumir() string {
-	return fmt.Sprintf("Orden %s | Fecha: %s | Ítems: %d | Método: %s | Total: $%.2f\n     Comprobante: %s",
-		o.id, o.fecha.Format("2006-01-02 15:04:05"), len(o.items), o.metodoPago, o.total, o.comprobante)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Orden %s | Fecha: %s | Método: %s\n", o.id, o.fecha.Format("2006-01-02 15:04:05"), o.metodoPago)
+	for _, l := range o.items {
+		fmt.Fprintf(&sb, "       - %s x%d @ $%.2f = $%.2f\n", l.nombre, l.cantidad, l.precioUnitario, l.subtotal)
+	}
+	fmt.Fprintf(&sb, "     Subtotal: $%.2f | Descuento: $%.2f | IVA(15%%): $%.2f | Total: $%.2f\n",
+		o.subtotal, o.descuento, o.iva, o.total)
+	fmt.Fprintf(&sb, "     Comprobante: %s", o.comprobante)
+	return sb.String()
 }
 
 // HistorialOrdenes almacena, en un slice, todas las órdenes emitidas durante

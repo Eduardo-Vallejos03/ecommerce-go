@@ -7,6 +7,7 @@ package carrito
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -79,9 +80,34 @@ func NewCarrito() *Carrito {
 	return &Carrito{items: make([]*ItemCarrito, 0)}
 }
 
-// AgregarItem valida stock y cantidad mediante NewItemCarrito y añade el
-// nuevo ítem al slice interno del carrito.
+// AgregarItem añade un producto al carrito. Si el producto ya estaba en el
+// carrito, ACUMULA la cantidad en la misma línea en lugar de crear una línea
+// duplicada, y valida el total acumulado contra el stock disponible.
+//
+// Corrección de bug: antes cada llamada creaba una línea nueva validada solo
+// contra su propia cantidad, por lo que con stock 10 se podían agregar 8 + 8
+// unidades del mismo producto y cobrar 16.
 func (c *Carrito) AgregarItem(producto *catalogo.Producto, cantidad int) error {
+	if producto == nil {
+		return errors.New("el producto no puede ser nulo")
+	}
+	if cantidad <= 0 {
+		return fmt.Errorf("la cantidad (%d) debe ser mayor a 0", cantidad)
+	}
+
+	// Búsqueda lineal en el slice: si el producto ya existe se acumula.
+	for _, item := range c.items {
+		if item.producto.GetID() == producto.GetID() {
+			total := item.cantidad + cantidad
+			if total > producto.GetStock() {
+				return fmt.Errorf("stock insuficiente para %q: disponible %d, ya tienes %d en el carrito y solicitas %d más",
+					producto.GetNombre(), producto.GetStock(), item.cantidad, cantidad)
+			}
+			return item.SetCantidad(total)
+		}
+	}
+
+	// Producto nuevo en el carrito: el constructor valida cantidad y stock.
 	item, err := NewItemCarrito(producto, cantidad)
 	if err != nil {
 		return err
@@ -152,13 +178,23 @@ func (c *Carrito) CalcularIVA(baseImponible float64) float64 {
 // CalcularTotal compone subtotal, descuento del cupón e IVA para obtener el
 // monto final a cobrar en el checkout. Retorna los cuatro valores para que
 // el llamador pueda mostrarlos en el comprobante de la orden.
+//
+// Cada monto se redondea a centavos en el momento en que se calcula (como en
+// una factura real), de modo que total = (subtotal - descuento) + iva se
+// cumple exactamente y no aparecen decimales residuales del tipo
+// 97.75000000000001 propios de la aritmética de punto flotante.
 func (c *Carrito) CalcularTotal() (subtotal, descuento, iva, total float64) {
-	subtotal = c.CalcularSubtotal()
-	descuento = c.CalcularDescuento(subtotal)
-	baseImponible := subtotal - descuento
-	iva = c.CalcularIVA(baseImponible)
-	total = baseImponible + iva
+	subtotal = redondear(c.CalcularSubtotal())
+	descuento = redondear(c.CalcularDescuento(subtotal))
+	baseImponible := redondear(subtotal - descuento)
+	iva = redondear(c.CalcularIVA(baseImponible))
+	total = redondear(baseImponible + iva)
 	return subtotal, descuento, iva, total
+}
+
+// redondear lleva un monto monetario a 2 decimales (centavos).
+func redondear(valor float64) float64 {
+	return math.Round(valor*100) / 100
 }
 
 // VaciarCarrito limpia los ítems y el cupón aplicado; se usa justo después
