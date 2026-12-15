@@ -32,6 +32,15 @@ import (
 	"github.com/google/uuid"
 )
 
+// Errores centinela del catálogo. Se envuelven con fmt.Errorf("%w ...") para
+// añadir detalle, y quien llama puede detectarlos con errors.Is sin
+// depender del texto del mensaje (por ejemplo, el servidor web traduce
+// ErrProductoNoEncontrado a HTTP 404 y ErrStockInsuficiente a HTTP 409).
+var (
+	ErrProductoNoEncontrado = errors.New("producto no encontrado")
+	ErrStockInsuficiente    = errors.New("stock insuficiente")
+)
+
 // Producto representa un artículo del catálogo. Todos sus campos son
 // privados (encapsulación): solo son accesibles desde otros paquetes a
 // través de los Getters y Setters definidos más abajo.
@@ -124,6 +133,33 @@ func (p *Producto) SetStock(nuevoStock int) error {
 	return nil
 }
 
+// Actualizar modifica el precio y/o el stock en una sola operación atómica.
+// Un parámetro nil significa "no cambiar ese campo". Primero valida TODOS
+// los valores recibidos y solo después aplica los cambios, por lo que si un
+// valor es inválido el producto queda intacto (nunca a medio actualizar).
+// Lo usa el servicio web PATCH /api/productos/{id}.
+func (p *Producto) Actualizar(nuevoPrecio *float64, nuevoStock *int) error {
+	if nuevoPrecio == nil && nuevoStock == nil {
+		return errors.New("debe indicarse al menos un campo a actualizar (precio o stock)")
+	}
+	if nuevoPrecio != nil && *nuevoPrecio <= 0 {
+		return fmt.Errorf("precio inválido (%.2f): debe ser mayor a 0", *nuevoPrecio)
+	}
+	if nuevoStock != nil && *nuevoStock < 0 {
+		return fmt.Errorf("stock inválido (%d): no puede ser negativo", *nuevoStock)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if nuevoPrecio != nil {
+		p.precio = *nuevoPrecio
+	}
+	if nuevoStock != nil {
+		p.stock = *nuevoStock
+	}
+	return nil
+}
+
 // Resumir implementa la interfaz Mostrable (definida en cmd/cli) para
 // permitir imprimir cualquier Producto de forma polimórfica en consola.
 func (p *Producto) Resumir() string {
@@ -180,7 +216,7 @@ func (inv *Inventario) BuscarPorID(id string) (*Producto, error) {
 func (inv *Inventario) buscar(id string) (*Producto, error) {
 	p, existe := inv.productos[id]
 	if !existe {
-		return nil, fmt.Errorf("no existe un producto con el id %s", id)
+		return nil, fmt.Errorf("%w: no existe un producto con el id %s", ErrProductoNoEncontrado, id)
 	}
 	return p, nil
 }
@@ -203,6 +239,32 @@ func (inv *Inventario) ListarTodos() []*Producto {
 		return strings.Compare(a.nombre, b.nombre)
 	})
 	return lista
+}
+
+// EliminarProducto quita un producto del inventario. Retorna
+// ErrProductoNoEncontrado si el id no existe. Los carritos que ya
+// contenían el producto no podrán completar el checkout, porque la reserva
+// de stock fallará al no encontrarlo.
+func (inv *Inventario) EliminarProducto(id string) error {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if _, err := inv.buscar(id); err != nil {
+		return err
+	}
+	delete(inv.productos, id)
+	return nil
+}
+
+// ContarPorCategoria retorna un map con la cantidad de productos de cada
+// categoría (Unidad 2.1 - maps). Se usa en el servicio GET /api/categorias.
+func (inv *Inventario) ContarPorCategoria() map[string]int {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+	conteo := make(map[string]int)
+	for _, p := range inv.productos {
+		conteo[p.categoria]++
+	}
+	return conteo
 }
 
 // FiltrarPorCategoria recorre el catálogo y retorna, en un nuevo slice, solo
@@ -258,7 +320,7 @@ func (inv *Inventario) DescontarStockLote(cantidades map[string]int) error {
 	// Fase 1: validar todo el lote sin mutar el inventario.
 	for _, p := range productos {
 		if p.stock < cantidades[p.id] {
-			return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidades[p.id])
+			return fmt.Errorf("%w para %q: disponible %d, solicitado %d", ErrStockInsuficiente, p.nombre, p.stock, cantidades[p.id])
 		}
 	}
 

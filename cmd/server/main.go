@@ -10,7 +10,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"log"
@@ -20,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/api"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
 )
@@ -37,18 +37,12 @@ func main() {
 		log.Fatalf("no se pudo iniciar la tienda: %v", err)
 	}
 
-	// Las rutas de los servicios web se registran en el paso 3
-	// (internal/api). Por ahora solo se expone el chequeo de salud.
-	_ = miTienda
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]string{"estado": "ok"})
-	})
+	// internal/api registra los servicios web REST (JSON) sobre la tienda.
+	servidorAPI := api.NewServidor(miTienda, log.Default())
 
 	servidor := &http.Server{
 		Addr:              *addr,
-		Handler:           mux,
+		Handler:           servidorAPI.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

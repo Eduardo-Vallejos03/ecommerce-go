@@ -18,6 +18,14 @@ import (
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/carrito"
 )
 
+// Errores centinela del paquete ordenes, detectables con errors.Is (el
+// servidor web traduce ErrPagoRechazado a HTTP 402 y ErrOrdenNoEncontrada a
+// HTTP 404).
+var (
+	ErrPagoRechazado     = errors.New("pago rechazado")
+	ErrOrdenNoEncontrada = errors.New("orden no encontrada")
+)
+
 // MetodoPago define el contrato que debe cumplir cualquier forma de pago
 // soportada por el sistema. Nombre() identifica el método y ProcesarPago()
 // ejecuta la validación/cobro del monto total de la orden. Cualquier struct
@@ -195,7 +203,9 @@ func NewOrden(c *carrito.Carrito, pago MetodoPago) (*Orden, error) {
 
 	comprobante, err := pago.ProcesarPago(total)
 	if err != nil {
-		return nil, fmt.Errorf("pago rechazado (%s): %w", pago.Nombre(), err)
+		// Se envuelven dos errores a la vez (Go 1.20+): el centinela
+		// ErrPagoRechazado y el motivo concreto del método de pago.
+		return nil, fmt.Errorf("%w (%s): %w", ErrPagoRechazado, pago.Nombre(), err)
 	}
 
 	return &Orden{
@@ -290,6 +300,20 @@ func (h *HistorialOrdenes) GetOrdenes() []*Orden {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return slices.Clone(h.ordenes)
+}
+
+// BuscarPorID retorna la orden con el id indicado o ErrOrdenNoEncontrada.
+// Recorre el slice con un for (el historial suele consultarse completo y
+// las búsquedas por id son poco frecuentes).
+func (h *HistorialOrdenes) BuscarPorID(id string) (*Orden, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, o := range h.ordenes {
+		if o.id == id {
+			return o, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: no existe una orden con el id %s", ErrOrdenNoEncontrada, id)
 }
 
 // CantidadOrdenes retorna el número de órdenes registradas en el historial.

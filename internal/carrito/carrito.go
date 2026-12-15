@@ -37,8 +37,8 @@ func NewItemCarrito(producto *catalogo.Producto, cantidad int) (*ItemCarrito, er
 		return nil, fmt.Errorf("la cantidad (%d) debe ser mayor a 0", cantidad)
 	}
 	if producto.GetStock() < cantidad {
-		return nil, fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d",
-			producto.GetNombre(), producto.GetStock(), cantidad)
+		return nil, fmt.Errorf("%w para %q: disponible %d, solicitado %d",
+			catalogo.ErrStockInsuficiente, producto.GetNombre(), producto.GetStock(), cantidad)
 	}
 	return &ItemCarrito{producto: producto, cantidad: cantidad}, nil
 }
@@ -56,7 +56,7 @@ func (i *ItemCarrito) SetCantidad(nuevaCantidad int) error {
 		return fmt.Errorf("la cantidad (%d) debe ser mayor a 0", nuevaCantidad)
 	}
 	if i.producto.GetStock() < nuevaCantidad {
-		return fmt.Errorf("stock insuficiente para %q: disponible %d", i.producto.GetNombre(), i.producto.GetStock())
+		return fmt.Errorf("%w para %q: disponible %d", catalogo.ErrStockInsuficiente, i.producto.GetNombre(), i.producto.GetStock())
 	}
 	i.cantidad = nuevaCantidad
 	return nil
@@ -106,8 +106,8 @@ func (c *Carrito) AgregarItem(producto *catalogo.Producto, cantidad int) error {
 		if item.producto.GetID() == producto.GetID() {
 			total := item.cantidad + cantidad
 			if total > producto.GetStock() {
-				return fmt.Errorf("stock insuficiente para %q: disponible %d, ya tienes %d en el carrito y solicitas %d más",
-					producto.GetNombre(), producto.GetStock(), item.cantidad, cantidad)
+				return fmt.Errorf("%w para %q: disponible %d, ya tienes %d en el carrito y solicitas %d más",
+					catalogo.ErrStockInsuficiente, producto.GetNombre(), producto.GetStock(), item.cantidad, cantidad)
 			}
 			return item.SetCantidad(total)
 		}
