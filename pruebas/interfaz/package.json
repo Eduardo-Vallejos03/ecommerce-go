@@ -1,0 +1,11 @@
+{
+  "name": "tienda-go-prueba-interfaz",
+  "private": true,
+  "description": "Prueba de punta a punta de la interfaz web con Chrome sin ventana",
+  "scripts": {
+    "test": "node prueba_ui.js http://localhost:8080 ./capturas"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1"
+  }
+}

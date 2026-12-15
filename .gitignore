@@ -1,3 +1,6 @@
 .DS_Store
 *.out
 coverage.html
+node_modules/
+pruebas/interfaz/capturas/
+package-lock.json
