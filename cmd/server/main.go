@@ -1,5 +1,7 @@
-// Punto de entrada del servidor web (API REST JSON) del Sistema de Gestión
-// de E-commerce. Se ejecuta con: go run ./cmd/server [-addr :8080]
+// Punto de entrada del servidor web (API REST JSON + interfaz gráfica) del
+// Sistema de Gestión de E-commerce. Se ejecuta con:
+//
+//	go run ./cmd/server [-addr :8080]
 //
 // El paquete net/http atiende cada solicitud en su propia goroutine, por lo
 // que muchas solicitudes se procesan de forma concurrente sobre la misma
@@ -7,7 +9,7 @@
 // protegidos con mutex (ver internal/catalogo, internal/ordenes e
 // internal/tienda).
 //
-// Además, el servidor arranca un bus de eventos (internal/eventos): cada
+// Además, la aplicación arranca un bus de eventos (internal/eventos): cada
 // suscriptor (auditoría y correo simulado) procesa en su propia goroutine
 // los eventos que publica la tienda, comunicándose por canales.
 package main
@@ -24,55 +26,22 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/api"
-	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
-	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/eventos"
-	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
-	"github.com/Eduardo-Vallejos03/ecommerce-go/web"
+	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/aplicacion"
 )
 
 func main() {
 	addr := flag.String("addr", ":8080", "dirección y puerto donde escucha el servidor")
 	flag.Parse()
 
-	inventario, err := catalogo.NewInventarioInicial()
+	// internal/aplicacion arma la tienda, el bus de eventos, la API y la web.
+	app, err := aplicacion.Nueva(aplicacion.Config{Logger: log.Default()})
 	if err != nil {
-		log.Fatalf("no se pudo cargar el catálogo inicial: %v", err)
+		log.Fatalf("no se pudo iniciar la aplicación: %v", err)
 	}
-	miTienda, err := tienda.NewTienda(inventario)
-	if err != nil {
-		log.Fatalf("no se pudo iniciar la tienda: %v", err)
-	}
-
-	// Bus de eventos: una goroutine por suscriptor. Tiene su propio context
-	// (no el de la señal de apagado) para seguir funcionando mientras el
-	// servidor HTTP termina las compras en curso, que todavía publican
-	// eventos; se detiene después.
-	auditoria := eventos.NewAuditoria(log.Default(), 50)
-	correo := eventos.NewNotificadorCorreo(log.Default(), 50*time.Millisecond)
-	bus, err := eventos.NewBus(1024, log.Default(), auditoria, correo)
-	if err != nil {
-		log.Fatalf("no se pudo crear el bus de eventos: %v", err)
-	}
-	ctxBus, detenerBus := context.WithCancel(context.Background())
-	defer detenerBus()
-	if err := bus.Iniciar(ctxBus); err != nil {
-		log.Fatalf("no se pudo iniciar el bus de eventos: %v", err)
-	}
-	miTienda.SetPublicadorEventos(bus)
-
-	// internal/api registra los servicios web REST (JSON) sobre la tienda.
-	servidorAPI := api.NewServidor(miTienda, auditoria, log.Default())
-
-	// Enrutador raíz: /api/ va a los servicios web y todo lo demás a la
-	// interfaz gráfica (archivos incrustados en el binario con go:embed).
-	raiz := http.NewServeMux()
-	raiz.Handle("/api/", servidorAPI.Handler())
-	raiz.Handle("/", web.Handler())
 
 	servidor := &http.Server{
 		Addr:              *addr,
-		Handler:           raiz,
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -100,6 +69,7 @@ func main() {
 	select {
 	case err := <-errServidor:
 		if err != nil {
+			app.Cerrar()
 			log.Fatalf("error del servidor: %v", err)
 		}
 	case <-ctx.Done():
@@ -111,10 +81,9 @@ func main() {
 		}
 		// Ya no llegan compras: se detiene el bus y se espera a que sus
 		// goroutines terminen de procesar los eventos pendientes.
-		detenerBus()
-		bus.Esperar()
+		resumen := app.Cerrar()
 		log.Printf("Bus de eventos detenido: %d eventos publicados, %d correos simulados enviados, %d descartados.",
-			bus.Publicados(), correo.Enviados(), bus.Descartados())
+			resumen.EventosPublicados, resumen.CorreosEnviados, resumen.Descartados)
 		log.Println("Servidor detenido correctamente.")
 	}
 }
