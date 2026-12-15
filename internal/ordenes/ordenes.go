@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -239,7 +240,7 @@ func (o *Orden) GetMetodoPago() string { return o.metodoPago }
 // GetComprobante retorna el texto de comprobante emitido por el MetodoPago.
 func (o *Orden) GetComprobante() string { return o.comprobante }
 
-// Resumir implementa la interfaz Mostrable (definida en cmd/main.go),
+// Resumir implementa la interfaz Mostrable (definida en cmd/cli),
 // retornando una descripción legible en consola de la orden emitida.
 func (o *Orden) Resumir() string {
 	var sb strings.Builder
@@ -256,7 +257,15 @@ func (o *Orden) Resumir() string {
 // HistorialOrdenes almacena, en un slice, todas las órdenes emitidas durante
 // la ejecución del programa y permite calcular los ingresos totales
 // acumulados (Unidad 2.1 - Estructuras de Datos).
+//
+// Concurrencia: varias compras pueden confirmarse al mismo tiempo y hacer
+// append sobre el mismo slice, lo cual sin protección es una condición de
+// carrera. Por eso el slice está protegido por un sync.RWMutex: muchas
+// lecturas simultáneas (consultar historial o ingresos) y una sola
+// escritura a la vez (registrar una orden). Las Orden no tienen setters y
+// nunca cambian después de crearse, por lo que pueden leerse sin candado.
 type HistorialOrdenes struct {
+	mu      sync.RWMutex
 	ordenes []*Orden
 }
 
@@ -270,19 +279,31 @@ func (h *HistorialOrdenes) RegistrarOrden(o *Orden) error {
 	if o == nil {
 		return errors.New("no se puede registrar una orden nula en el historial")
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.ordenes = append(h.ordenes, o)
 	return nil
 }
 
 // GetOrdenes retorna una copia del slice de órdenes registradas.
-func (h *HistorialOrdenes) GetOrdenes() []*Orden { return slices.Clone(h.ordenes) }
+func (h *HistorialOrdenes) GetOrdenes() []*Orden {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return slices.Clone(h.ordenes)
+}
 
 // CantidadOrdenes retorna el número de órdenes registradas en el historial.
-func (h *HistorialOrdenes) CantidadOrdenes() int { return len(h.ordenes) }
+func (h *HistorialOrdenes) CantidadOrdenes() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.ordenes)
+}
 
 // CalcularIngresos suma, iterando (for) sobre el historial, el total
 // cobrado en cada orden emitida.
 func (h *HistorialOrdenes) CalcularIngresos() float64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	var ingresos float64
 	for _, o := range h.ordenes {
 		ingresos += o.total

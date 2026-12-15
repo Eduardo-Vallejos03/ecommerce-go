@@ -3,6 +3,22 @@
 // Inventario son privados (minúscula) y solo se exponen a otros paquetes
 // mediante Getters y Setters públicos que validan las reglas de negocio
 // (Unidades 2.2 y 3.1 - POO en Go).
+//
+// Concurrencia (Unidad 4): el catálogo es compartido por todas las
+// solicitudes HTTP, y cada solicitud corre en su propia goroutine. Para
+// evitar condiciones de carrera se usan dos niveles de bloqueo:
+//
+//   - Cada Producto tiene su propio sync.RWMutex que protege sus campos
+//     mutables (precio y stock). id, nombre y categoría nunca cambian después
+//     del constructor, por lo que se pueden leer sin bloqueo.
+//   - El Inventario tiene un sync.RWMutex que protege el map de productos y
+//     garantiza que las operaciones por lote (reservar o reponer el stock de
+//     todo un carrito) se ejecuten de forma atómica.
+//
+// Regla para evitar interbloqueos (deadlocks): siempre se toma primero el
+// candado del Inventario y después el de los productos, y los productos se
+// bloquean en orden ascendente de id. Ningún método de Producto intenta
+// tomar el candado del Inventario.
 package catalogo
 
 import (
@@ -11,6 +27,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -22,8 +39,14 @@ type Producto struct {
 	id        string
 	nombre    string
 	categoria string
-	precio    float64
-	stock     int
+
+	// mu protege precio y stock, los únicos campos que cambian después de
+	// construir el producto. RWMutex permite muchas lecturas simultáneas
+	// (por ejemplo, varios clientes listando el catálogo) y una sola
+	// escritura a la vez.
+	mu     sync.RWMutex
+	precio float64
+	stock  int
 }
 
 // NewProducto es el constructor de Producto. Genera un identificador único
@@ -63,10 +86,18 @@ func (p *Producto) GetNombre() string { return p.nombre }
 func (p *Producto) GetCategoria() string { return p.categoria }
 
 // GetPrecio retorna el precio unitario sin IVA del producto.
-func (p *Producto) GetPrecio() float64 { return p.precio }
+func (p *Producto) GetPrecio() float64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.precio
+}
 
 // GetStock retorna la cantidad de unidades disponibles en inventario.
-func (p *Producto) GetStock() int { return p.stock }
+func (p *Producto) GetStock() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.stock
+}
 
 // SetPrecio actualiza el precio del producto validando la regla de negocio
 // "el precio debe ser mayor a 0". Retorna un error de negocio si la
@@ -75,6 +106,8 @@ func (p *Producto) SetPrecio(nuevoPrecio float64) error {
 	if nuevoPrecio <= 0 {
 		return fmt.Errorf("precio inválido (%.2f): debe ser mayor a 0", nuevoPrecio)
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.precio = nuevoPrecio
 	return nil
 }
@@ -85,13 +118,17 @@ func (p *Producto) SetStock(nuevoStock int) error {
 	if nuevoStock < 0 {
 		return fmt.Errorf("stock inválido (%d): no puede ser negativo", nuevoStock)
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.stock = nuevoStock
 	return nil
 }
 
-// Resumir implementa la interfaz Mostrable (definida en cmd/main.go) para
+// Resumir implementa la interfaz Mostrable (definida en cmd/cli) para
 // permitir imprimir cualquier Producto de forma polimórfica en consola.
 func (p *Producto) Resumir() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return fmt.Sprintf("%s | Categoría: %s | Precio: $%.2f | Stock: %d unidades (id: %s)",
 		p.nombre, p.categoria, p.precio, p.stock, p.id)
 }
@@ -100,7 +137,11 @@ func (p *Producto) Resumir() string {
 // map[string]*Producto indexado por UUID, lo que permite búsquedas directas
 // O(1) por identificador y actualización de stock sin recorrer slices
 // completos (Unidad 2.1 - Estructuras de Datos).
+//
+// Es seguro para uso concurrente: todos sus métodos públicos toman el
+// candado mu antes de acceder al map.
 type Inventario struct {
+	mu        sync.RWMutex
 	productos map[string]*Producto
 }
 
@@ -115,6 +156,8 @@ func (inv *Inventario) AgregarProducto(p *Producto) error {
 	if p == nil {
 		return errors.New("el producto no puede ser nulo")
 	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
 	if _, existe := inv.productos[p.id]; existe {
 		return fmt.Errorf("ya existe un producto registrado con el id %s", p.id)
 	}
@@ -125,6 +168,16 @@ func (inv *Inventario) AgregarProducto(p *Producto) error {
 // BuscarPorID retorna el producto cuyo identificador coincide con id,
 // aprovechando el acceso directo del map interno del Inventario.
 func (inv *Inventario) BuscarPorID(id string) (*Producto, error) {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+	return inv.buscar(id)
+}
+
+// buscar es la versión interna (sin candado) de BuscarPorID. Solo debe
+// llamarse cuando quien llama ya tiene tomado inv.mu; los sync.RWMutex de Go
+// no son reentrantes, y volver a bloquearlo desde el mismo método
+// provocaría un interbloqueo.
+func (inv *Inventario) buscar(id string) (*Producto, error) {
 	p, existe := inv.productos[id]
 	if !existe {
 		return nil, fmt.Errorf("no existe un producto con el id %s", id)
@@ -133,13 +186,19 @@ func (inv *Inventario) BuscarPorID(id string) (*Producto, error) {
 }
 
 // ListarTodos retorna un slice con todos los productos del inventario,
-// ordenado por nombre para una salida de consola predecible. Recorre el map
-// interno con un bucle for (Unidad 1.3 - flujo iterativo).
+// ordenado por nombre para una salida predecible. Recorre el map interno con
+// un bucle for (Unidad 1.3 - flujo iterativo). El slice retornado es nuevo,
+// así que quien llama puede recorrerlo sin mantener el candado.
 func (inv *Inventario) ListarTodos() []*Producto {
+	inv.mu.RLock()
 	lista := make([]*Producto, 0, len(inv.productos))
 	for _, p := range inv.productos {
 		lista = append(lista, p)
 	}
+	inv.mu.RUnlock()
+
+	// El ordenamiento usa solo el nombre (inmutable), por eso puede hacerse
+	// fuera del candado.
 	slices.SortFunc(lista, func(a, b *Producto) int {
 		return strings.Compare(a.nombre, b.nombre)
 	})
@@ -160,23 +219,11 @@ func (inv *Inventario) FiltrarPorCategoria(categoria string) []*Producto {
 	return resultado
 }
 
-// DescontarStock reduce el stock de un producto tras confirmarse una compra.
-// Valida que el producto exista y que haya stock suficiente antes de mutar
-// el valor; si cualquiera de las validaciones falla retorna un error de
-// negocio y no modifica el inventario.
+// DescontarStock reduce el stock de un solo producto. Es un atajo de
+// DescontarStockLote con un lote de un único elemento, por lo que comparte
+// sus mismas validaciones y garantías de concurrencia.
 func (inv *Inventario) DescontarStock(id string, cantidad int) error {
-	if cantidad <= 0 {
-		return errors.New("la cantidad a descontar debe ser mayor a 0")
-	}
-	p, err := inv.BuscarPorID(id)
-	if err != nil {
-		return err
-	}
-	if p.stock < cantidad {
-		return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidad)
-	}
-	p.stock -= cantidad
-	return nil
+	return inv.DescontarStockLote(map[string]int{id: cantidad})
 }
 
 // DescontarStockLote descuenta en una sola operación "todo o nada" las
@@ -190,36 +237,34 @@ func (inv *Inventario) DescontarStock(id string, cantidad int) error {
 //  2. Aplicación: solo si todas las validaciones pasaron, descuenta las
 //     unidades de cada producto.
 //
-// Así, si un solo producto del lote no tiene stock, ningún otro se descuenta
-// (corrige el bug en que se cobraba la compra completa aunque parte del
-// stock no pudiera descontarse).
+// Concurrencia: durante las dos fases se mantienen tomados el candado del
+// Inventario y el de cada producto involucrado. Así, si dos clientes compran
+// la última unidad al mismo tiempo, uno de ellos espera, y cuando le toca el
+// turno la validación ya ve el stock actualizado: nunca se vende de más.
 func (inv *Inventario) DescontarStockLote(cantidades map[string]int) error {
 	if len(cantidades) == 0 {
 		return errors.New("no hay productos para descontar del inventario")
 	}
 
-	// Los ids se recorren ordenados para que, si hay varios errores, siempre
-	// se reporte el mismo (el orden de un map en Go es aleatorio).
-	ids := slices.Sorted(maps.Keys(cantidades))
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	productos, err := inv.bloquearLote(cantidades)
+	if err != nil {
+		return err
+	}
+	defer desbloquear(productos)
 
 	// Fase 1: validar todo el lote sin mutar el inventario.
-	for _, id := range ids {
-		cantidad := cantidades[id]
-		if cantidad <= 0 {
-			return fmt.Errorf("la cantidad a descontar del producto %s debe ser mayor a 0", id)
-		}
-		p, err := inv.BuscarPorID(id)
-		if err != nil {
-			return err
-		}
-		if p.stock < cantidad {
-			return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidad)
+	for _, p := range productos {
+		if p.stock < cantidades[p.id] {
+			return fmt.Errorf("stock insuficiente para %q: disponible %d, solicitado %d", p.nombre, p.stock, cantidades[p.id])
 		}
 	}
 
 	// Fase 2: todas las validaciones pasaron, se aplica el descuento.
-	for _, id := range ids {
-		inv.productos[id].stock -= cantidades[id]
+	for _, p := range productos {
+		p.stock -= cantidades[p.id]
 	}
 	return nil
 }
@@ -229,20 +274,94 @@ func (inv *Inventario) DescontarStockLote(cantidades map[string]int) error {
 // compensación del checkout: si el pago es rechazado, el stock reservado
 // se libera para que otros clientes puedan comprarlo.
 func (inv *Inventario) ReponerStockLote(cantidades map[string]int) error {
-	ids := slices.Sorted(maps.Keys(cantidades))
-
-	// Se valida todo el lote antes de reponer para mantener la misma
-	// garantía "todo o nada" que DescontarStockLote.
-	for _, id := range ids {
-		if cantidades[id] <= 0 {
-			return fmt.Errorf("la cantidad a reponer del producto %s debe ser mayor a 0", id)
-		}
-		if _, err := inv.BuscarPorID(id); err != nil {
-			return err
-		}
+	if len(cantidades) == 0 {
+		return errors.New("no hay productos para reponer en el inventario")
 	}
-	for _, id := range ids {
-		inv.productos[id].stock += cantidades[id]
+
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	productos, err := inv.bloquearLote(cantidades)
+	if err != nil {
+		return err
+	}
+	defer desbloquear(productos)
+
+	for _, p := range productos {
+		p.stock += cantidades[p.id]
 	}
 	return nil
+}
+
+// bloquearLote valida que todas las cantidades sean positivas y que todos
+// los productos existan, y luego toma el candado de escritura de cada
+// producto en orden ascendente de id (orden fijo = sin interbloqueos).
+// Debe llamarse con inv.mu ya tomado. Si retorna error, no deja ningún
+// producto bloqueado; si tiene éxito, quien llama debe liberar los
+// productos con desbloquear.
+func (inv *Inventario) bloquearLote(cantidades map[string]int) ([]*Producto, error) {
+	// Los ids se recorren ordenados para que el orden de bloqueo y los
+	// mensajes de error sean siempre los mismos (el orden de un map en Go es
+	// aleatorio).
+	ids := slices.Sorted(maps.Keys(cantidades))
+
+	productos := make([]*Producto, 0, len(ids))
+	for _, id := range ids {
+		if cantidades[id] <= 0 {
+			return nil, fmt.Errorf("la cantidad del producto %s debe ser mayor a 0", id)
+		}
+		p, err := inv.buscar(id)
+		if err != nil {
+			return nil, err
+		}
+		productos = append(productos, p)
+	}
+
+	for _, p := range productos {
+		p.mu.Lock()
+	}
+	return productos, nil
+}
+
+// desbloquear libera los candados tomados por bloquearLote.
+func desbloquear(productos []*Producto) {
+	for _, p := range productos {
+		p.mu.Unlock()
+	}
+}
+
+// NewInventarioInicial crea un Inventario precargado con los productos base
+// de la tienda (equivalente, en POO, al ObtenerCatalogoInicial() del AA1).
+// Lo comparten la interfaz de consola y el servidor web para que ambos
+// arranquen con el mismo catálogo.
+func NewInventarioInicial() (*Inventario, error) {
+	inventario := NewInventario()
+
+	productosBase := []struct {
+		nombre    string
+		categoria string
+		precio    float64
+		stock     int
+	}{
+		{"Laptop Lenovo ThinkPad", "Tecnología", 850.00, 10},
+		{"Mouse Inalámbrico", "Tecnología", 15.50, 50},
+		{"Teclado Mecánico", "Tecnología", 45.00, 30},
+		{"Camiseta Deportiva", "Ropa", 18.00, 100},
+		{"Pantalón Jean", "Ropa", 32.00, 60},
+		{"Café Premium 500g", "Alimentos", 8.75, 200},
+		{"Chocolate Artesanal", "Alimentos", 4.20, 150},
+	}
+
+	// Cada producto pasa por el constructor NewProducto, que valida los
+	// datos antes de insertarlos.
+	for _, pb := range productosBase {
+		producto, err := NewProducto(pb.nombre, pb.categoria, pb.precio, pb.stock)
+		if err != nil {
+			return nil, fmt.Errorf("producto base %q inválido: %w", pb.nombre, err)
+		}
+		if err := inventario.AgregarProducto(producto); err != nil {
+			return nil, err
+		}
+	}
+	return inventario, nil
 }

@@ -1,7 +1,10 @@
-// Punto de entrada de la aplicación CLI del Sistema de Gestión de
-// E-commerce. Orquesta el ciclo principal (for) y el menú de opciones
-// (switch), conectando los paquetes internal/catalogo, internal/carrito e
-// internal/ordenes, y demuestra el polimorfismo de la interfaz Mostrable.
+// Punto de entrada de la aplicación CLI (interfaz de consola) del Sistema
+// de Gestión de E-commerce. Se ejecuta con: go run ./cmd/cli
+//
+// Orquesta el ciclo principal (for) y el menú de opciones (switch),
+// conectando los paquetes internal/catalogo, internal/carrito,
+// internal/ordenes e internal/tienda, y demuestra el polimorfismo de la
+// interfaz Mostrable.
 package main
 
 import (
@@ -38,7 +41,12 @@ func mostrarDetalle(m Mostrable) {
 func main() {
 	lector := bufio.NewReader(os.Stdin)
 
-	inventario := construirCatalogoInicial()
+	// Catálogo base compartido con el servidor web (internal/catalogo).
+	inventario, err := catalogo.NewInventarioInicial()
+	if err != nil {
+		fmt.Println("No se pudo cargar el catálogo inicial:", err)
+		return
+	}
 	// La Tienda compone el inventario y el historial de órdenes y centraliza
 	// el checkout atómico (internal/tienda).
 	miTienda, err := tienda.NewTienda(inventario)
@@ -77,44 +85,6 @@ func main() {
 			fmt.Println("Opción no válida. Intenta nuevamente.")
 		}
 	}
-}
-
-// construirCatalogoInicial crea el Inventario y lo precarga con productos
-// base en memoria (equivalente, en POO, al ObtenerCatalogoInicial() del
-// AA1). Cada producto se crea mediante el constructor NewProducto, que
-// valida los datos antes de insertarlos.
-func construirCatalogoInicial() *catalogo.Inventario {
-	inventario := catalogo.NewInventario()
-
-	productosBase := []struct {
-		nombre    string
-		categoria string
-		precio    float64
-		stock     int
-	}{
-		{"Laptop Lenovo ThinkPad", "Tecnología", 850.00, 10},
-		{"Mouse Inalámbrico", "Tecnología", 15.50, 50},
-		{"Teclado Mecánico", "Tecnología", 45.00, 30},
-		{"Camiseta Deportiva", "Ropa", 18.00, 100},
-		{"Pantalón Jean", "Ropa", 32.00, 60},
-		{"Café Premium 500g", "Alimentos", 8.75, 200},
-		{"Chocolate Artesanal", "Alimentos", 4.20, 150},
-	}
-
-	for _, pb := range productosBase {
-		producto, err := catalogo.NewProducto(pb.nombre, pb.categoria, pb.precio, pb.stock)
-		if err != nil {
-			// No debería ocurrir con datos base válidos, pero se reporta sin
-			// detener el programa (el CLI nunca debe hacer panic).
-			fmt.Println("Error al crear producto base:", err)
-			continue
-		}
-		if err := inventario.AgregarProducto(producto); err != nil {
-			fmt.Println("Error al registrar producto base:", err)
-		}
-	}
-
-	return inventario
 }
 
 // mostrarMenu imprime las opciones disponibles del menú principal.

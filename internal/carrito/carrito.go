@@ -70,6 +70,12 @@ func (i *ItemCarrito) Subtotal() float64 {
 // Carrito agrupa los ítems seleccionados por el cliente y el cupón de
 // descuento aplicado, si lo hubiera. Los ítems se almacenan en un slice para
 // conservar el orden de selección (Unidad 2.1 - Estructuras de Datos).
+//
+// Concurrencia: un Carrito NO es seguro para uso concurrente por sí solo.
+// En el servidor web, la Tienda guarda cada carrito junto a su propio
+// sync.Mutex y serializa todas las operaciones sobre él (ver
+// tienda.ConCarrito), de modo que dos solicitudes simultáneas sobre el
+// mismo carrito se ejecutan una después de la otra.
 type Carrito struct {
 	items []*ItemCarrito
 	cupon string
@@ -204,7 +210,7 @@ func (c *Carrito) VaciarCarrito() {
 	c.cupon = ""
 }
 
-// Resumir implementa la interfaz Mostrable (definida en cmd/main.go),
+// Resumir implementa la interfaz Mostrable (definida en cmd/cli),
 // retornando una descripción legible en consola del estado actual del
 // carrito: cantidad de ítems, cupón aplicado y montos calculados.
 func (c *Carrito) Resumir() string {

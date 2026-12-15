@@ -6,22 +6,48 @@
 // Centralizar el checkout aquí permite que la interfaz de consola
 // (cmd/cli) y los servicios web (API REST) reutilicen exactamente la
 // misma regla de negocio, en lugar de duplicarla en cada interfaz.
+//
+// Además, la Tienda administra los carritos de compra abiertos de todos los
+// clientes del servidor web, cada uno protegido por su propio mutex.
 package tienda
 
 import (
 	"errors"
 	"fmt"
+	"sync"
+
+	"github.com/google/uuid"
 
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/carrito"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/ordenes"
 )
 
-// Tienda agrupa el inventario de productos y el historial de órdenes
-// emitidas. Sus atributos son privados y se exponen mediante Getters.
+// ErrCarritoNoEncontrado se retorna cuando se solicita un carrito cuyo id no
+// existe. Es un error "centinela": quien llama puede detectarlo con
+// errors.Is (por ejemplo, el servidor web lo traduce a HTTP 404).
+var ErrCarritoNoEncontrado = errors.New("carrito no encontrado")
+
+// entradaCarrito asocia un carrito con el mutex que serializa las
+// operaciones sobre él. Se guarda por puntero en el map para que el mutex
+// nunca se copie.
+type entradaCarrito struct {
+	mu      sync.Mutex
+	carrito *carrito.Carrito
+}
+
+// Tienda agrupa el inventario de productos, el historial de órdenes emitidas
+// y los carritos abiertos. Sus atributos son privados y se exponen mediante
+// Getters y métodos (encapsulación).
 type Tienda struct {
 	inventario *catalogo.Inventario
 	historial  *ordenes.HistorialOrdenes
+
+	// muCarritos protege solo el map (crear o buscar carritos). Las
+	// operaciones dentro de cada carrito usan el mutex de su entrada, de modo
+	// que clientes distintos no se bloquean entre sí.
+	muCarritos sync.RWMutex
+	carritos   map[string]*entradaCarrito
 }
 
 // NewTienda construye una Tienda sobre el inventario recibido, con un
@@ -33,6 +59,7 @@ func NewTienda(inventario *catalogo.Inventario) (*Tienda, error) {
 	return &Tienda{
 		inventario: inventario,
 		historial:  ordenes.NewHistorialOrdenes(),
+		carritos:   make(map[string]*entradaCarrito),
 	}, nil
 }
 
@@ -95,4 +122,57 @@ func (t *Tienda) Checkout(c *carrito.Carrito, pago ordenes.MetodoPago) (*ordenes
 	}
 	c.VaciarCarrito()
 	return orden, nil
+}
+
+// CrearCarrito abre un carrito vacío para un nuevo cliente y retorna su
+// identificador único (UUID v4).
+func (t *Tienda) CrearCarrito() string {
+	id := uuid.NewString()
+	t.muCarritos.Lock()
+	defer t.muCarritos.Unlock()
+	t.carritos[id] = &entradaCarrito{carrito: carrito.NewCarrito()}
+	return id
+}
+
+// ConCarrito ejecuta fn sobre el carrito indicado mientras mantiene tomado
+// el mutex de ese carrito (patrón "monitor"). Es la única forma de acceder a
+// un carrito del servidor: así, si llegan dos solicitudes simultáneas para el
+// mismo carrito (por ejemplo, un doble clic en "agregar"), la segunda espera
+// a que termine la primera y nunca ven el carrito a medio modificar.
+//
+// fn no debe guardar el puntero al carrito para usarlo después de retornar,
+// porque fuera de ConCarrito ya no está protegido.
+func (t *Tienda) ConCarrito(id string, fn func(c *carrito.Carrito) error) error {
+	entrada, err := t.buscarCarrito(id)
+	if err != nil {
+		return err
+	}
+	entrada.mu.Lock()
+	defer entrada.mu.Unlock()
+	return fn(entrada.carrito)
+}
+
+// CheckoutCarrito cierra la compra del carrito indicado con el método de
+// pago recibido. Mantiene bloqueado el carrito durante todo el checkout para
+// que no se le agreguen ítems mientras se cobra.
+func (t *Tienda) CheckoutCarrito(id string, pago ordenes.MetodoPago) (*ordenes.Orden, error) {
+	var orden *ordenes.Orden
+	err := t.ConCarrito(id, func(c *carrito.Carrito) error {
+		var errCheckout error
+		orden, errCheckout = t.Checkout(c, pago)
+		return errCheckout
+	})
+	return orden, err
+}
+
+// buscarCarrito obtiene la entrada de un carrito por su id, protegiendo la
+// lectura del map con el candado de lectura de muCarritos.
+func (t *Tienda) buscarCarrito(id string) (*entradaCarrito, error) {
+	t.muCarritos.RLock()
+	defer t.muCarritos.RUnlock()
+	entrada, existe := t.carritos[id]
+	if !existe {
+		return nil, fmt.Errorf("%w: %s", ErrCarritoNoEncontrado, id)
+	}
+	return entrada, nil
 }
