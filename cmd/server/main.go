@@ -16,12 +16,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/api"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/catalogo"
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/tienda"
+	"github.com/Eduardo-Vallejos03/ecommerce-go/web"
 )
 
 func main() {
@@ -40,9 +42,15 @@ func main() {
 	// internal/api registra los servicios web REST (JSON) sobre la tienda.
 	servidorAPI := api.NewServidor(miTienda, log.Default())
 
+	// Enrutador raíz: /api/ va a los servicios web y todo lo demás a la
+	// interfaz gráfica (archivos incrustados en el binario con go:embed).
+	raiz := http.NewServeMux()
+	raiz.Handle("/api/", servidorAPI.Handler())
+	raiz.Handle("/", web.Handler())
+
 	servidor := &http.Server{
 		Addr:              *addr,
-		Handler:           servidorAPI.Handler(),
+		Handler:           raiz,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -50,7 +58,11 @@ func main() {
 	// principal pueda quedarse esperando la señal de apagado (Ctrl+C).
 	errServidor := make(chan error, 1)
 	go func() {
-		log.Printf("Servidor de e-commerce escuchando en %s", *addr)
+		host := *addr
+		if strings.HasPrefix(host, ":") {
+			host = "localhost" + host
+		}
+		log.Printf("Servidor de e-commerce escuchando en %s (interfaz web: http://%s)", *addr, host)
 		if err := servidor.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errServidor <- err
 		}

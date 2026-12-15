@@ -168,7 +168,7 @@ Requiere Go 1.23 o superior.
 ```bash
 go mod tidy    # descarga github.com/google/uuid (solo la primera vez)
 go run ./cmd/cli      # interfaz de consola
-go run ./cmd/server   # servidor web (API REST) en :8080
+go run ./cmd/server   # servidor web: interfaz en http://localhost:8080 y API REST en /api/...
 ```
 
 ### Menú disponible

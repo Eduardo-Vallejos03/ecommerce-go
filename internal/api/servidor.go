@@ -69,6 +69,11 @@ func (s *Servidor) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ordenes/{id}", s.obtenerOrden)
 	mux.HandleFunc("GET /api/reportes/ingresos", s.reporteIngresos)
 
+	// Cualquier otra ruta bajo /api/ responde 404 en JSON (en lugar del
+	// texto plano por defecto de net/http), para que los clientes siempre
+	// reciban el mismo formato de error.
+	mux.HandleFunc("/api/", s.rutaNoEncontrada)
+
 	// Los middleware envuelven al mux como capas: primero se recupera de
 	// cualquier panic y luego se registra cada solicitud en el log.
 	return s.registrarSolicitudes(s.recuperarPanic(mux))
@@ -81,6 +86,13 @@ func (s *Servidor) health(w http.ResponseWriter, r *http.Request) {
 		Hora:            time.Now(),
 		Productos:       len(s.tienda.GetInventario().ListarTodos()),
 		OrdenesEmitidas: s.tienda.GetHistorial().CantidadOrdenes(),
+	})
+}
+
+// rutaNoEncontrada responde 404 en JSON para rutas o métodos no definidos.
+func (s *Servidor) rutaNoEncontrada(w http.ResponseWriter, r *http.Request) {
+	escribirJSON(w, http.StatusNotFound, ErrorDTO{
+		Error: "no existe el servicio " + r.Method + " " + r.URL.Path,
 	})
 }
 

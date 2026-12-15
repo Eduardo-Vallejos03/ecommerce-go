@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sistema de Gestión de E-commerce desarrollado en Go con POO, concurrencia y servicios web REST.">
+  <title>Tienda Go · Sistema de Gestión de E-commerce</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M10 12h12l-1.2 10.2a2 2 0 0 1-2 1.8h-5.6a2 2 0 0 1-2-1.8z M13 12a3 3 0 0 1 6 0' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/estilos.css">
+</head>
+<body>
+  <header class="encabezado">
+    <div class="contenedor encabezado-fila">
+      <a class="marca" href="#tienda" aria-label="Tienda Go, ir al inicio">
+        <span class="marca-logo"><span data-icono="bolsa"></span></span>
+        <span class="marca-texto">
+          <strong>Tienda Go</strong>
+          <small>Sistema de Gestión de E-commerce</small>
+        </span>
+      </a>
+      <div class="encabezado-acciones">
+        <span id="estado-servicio" class="estado" title="GET /api/health">Conectando…</span>
+        <button type="button" id="boton-carrito" class="boton-carrito" aria-label="Ver carrito">
+          <span data-icono="carrito"></span>
+          <span id="carrito-conteo" class="burbuja">0</span>
+          <span id="carrito-total-encabezado" class="boton-carrito-total">$0,00</span>
+        </button>
+      </div>
+    </div>
+    <nav class="contenedor pestanas" aria-label="Secciones">
+      <button type="button" data-vista="tienda" class="activa">Tienda</button>
+      <button type="button" data-vista="ordenes">Órdenes <span id="ordenes-conteo" class="pestana-conteo" hidden></span></button>
+      <button type="button" data-vista="reportes">Reportes</button>
+      <button type="button" data-vista="admin">Administración</button>
+      <button type="button" data-vista="concurrencia">Concurrencia</button>
+    </nav>
+  </header>
+
+  <main class="contenedor">
+    <!-- ================= TIENDA ================= -->
+    <section id="vista-tienda" class="vista activa" aria-labelledby="titulo-tienda">
+      <div class="tienda">
+        <div>
+          <div class="cabecera-seccion">
+            <div>
+              <h1 id="titulo-tienda">Catálogo</h1>
+              <p class="tenue" id="conteo-productos">Cargando productos…</p>
+            </div>
+            <label class="buscador">
+              <span data-icono="buscar"></span>
+              <input id="busqueda" type="search" placeholder="Buscar productos…" aria-label="Buscar productos por nombre">
+            </label>
+          </div>
+          <div class="filtros" id="filtros" aria-label="Filtrar por categoría"></div>
+          <div class="grilla" id="grilla-productos"></div>
+        </div>
+
+        <aside class="panel carrito" id="panel-carrito" aria-labelledby="titulo-carrito">
+          <div class="panel-cabecera">
+            <h2 id="titulo-carrito">Tu carrito</h2>
+            <span class="tenue pequeno" id="carrito-id"></span>
+          </div>
+          <div id="carrito-items"></div>
+
+          <form id="form-cupon" class="cupon">
+            <div class="fila">
+              <input id="cupon" placeholder="Código de cupón" autocomplete="off" aria-label="Código de cupón">
+              <button type="submit" class="boton secundario">Aplicar</button>
+            </div>
+            <div class="sugerencias" id="sugerencias-cupon">
+              <span class="tenue pequeno">Prueba:</span>
+              <button type="button" class="sugerencia" data-cupon="desc10">desc10</button>
+              <button type="button" class="sugerencia" data-cupon="desc20">desc20</button>
+              <button type="button" class="sugerencia" data-cupon="bienvenida">bienvenida</button>
+            </div>
+          </form>
+
+          <dl class="totales" id="carrito-totales"></dl>
+
+          <form id="form-checkout">
+            <fieldset class="metodos">
+              <legend>Método de pago</legend>
+              <label class="metodo">
+                <input type="radio" name="tipo" value="tarjeta" checked>
+                <span><span data-icono="tarjeta"></span> Tarjeta</span>
+              </label>
+              <label class="metodo">
+                <input type="radio" name="tipo" value="transferencia">
+                <span><span data-icono="banco"></span> Transferencia</span>
+              </label>
+            </fieldset>
+            <div id="campos-tarjeta" class="campos">
+              <label>Número de tarjeta <input name="numero" value="4111111111111111" inputmode="numeric"></label>
+              <label>Cupo disponible ($) <input name="cupo" type="number" step="0.01" min="0" value="5000"></label>
+            </div>
+            <div id="campos-transferencia" class="campos" hidden>
+              <label>Número de cuenta <input name="cuenta" value="2200123456" inputmode="numeric"></label>
+              <label>Saldo disponible ($) <input name="saldo" type="number" step="0.01" min="0" value="5000"></label>
+            </div>
+            <button type="submit" id="boton-pagar" class="boton primario grande ancho">Pagar</button>
+            <p class="nota-segura"><span data-icono="candado"></span> Pago simulado: no se cobra dinero real.</p>
+          </form>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= ÓRDENES ================= -->
+    <section id="vista-ordenes" class="vista" aria-labelledby="titulo-ordenes">
+      <div class="cabecera-seccion">
+        <div>
+          <h1 id="titulo-ordenes">Órdenes</h1>
+          <p class="tenue">Historial de compras confirmadas. Cada orden guarda una copia inmutable de los precios.</p>
+        </div>
+      </div>
+      <div class="dos-columnas">
+        <div class="panel">
+          <h2>Historial</h2>
+          <div id="lista-ordenes"></div>
+        </div>
+        <div class="panel">
+          <h2>Detalle de la orden</h2>
+          <div id="detalle-orden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= REPORTES ================= -->
+    <section id="vista-reportes" class="vista" aria-labelledby="titulo-reportes">
+      <div class="cabecera-seccion">
+        <div>
+          <h1 id="titulo-reportes">Reportes</h1>
+          <p class="tenue">Indicadores de ventas calculados por el servidor.</p>
+        </div>
+      </div>
+      <div id="reporte"></div>
+    </section>
+
+    <!-- ================= ADMINISTRACIÓN ================= -->
+    <section id="vista-admin" class="vista" aria-labelledby="titulo-admin">
+      <div class="cabecera-seccion">
+        <div>
+          <h1 id="titulo-admin">Administración</h1>
+          <p class="tenue">Gestión del inventario. Cada cambio pasa por los constructores y setters que validan las reglas de negocio.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Nuevo producto</h2>
+        <form id="form-producto" class="fila-formulario">
+          <label>Nombre <input name="nombre" required></label>
+          <label>Categoría <input name="categoria" required list="lista-categorias"></label>
+          <label>Precio ($) <input name="precio" type="number" step="0.01" required></label>
+          <label>Stock <input name="stock" type="number" step="1" required></label>
+          <button type="submit" class="boton primario"><span data-icono="mas"></span> Crear producto</button>
+        </form>
+        <datalist id="lista-categorias"></datalist>
+      </div>
+      <div class="panel">
+        <h2>Inventario</h2>
+        <div id="tabla-inventario" class="tabla-desplazable"></div>
+      </div>
+    </section>
+
+    <!-- ================= CONCURRENCIA ================= -->
+    <section id="vista-concurrencia" class="vista" aria-labelledby="titulo-concurrencia">
+      <div class="cabecera-seccion">
+        <div>
+          <h1 id="titulo-concurrencia">Demostración de concurrencia</h1>
+          <p class="tenue">Muchos clientes compran al mismo tiempo un producto con stock limitado.</p>
+        </div>
+      </div>
+
+      <div class="pasos">
+        <div class="paso">
+          <span class="paso-numero">1</span>
+          <div><strong>Una goroutine por solicitud</strong><p>El servidor <code>net/http</code> atiende cada compra en paralelo, en su propia goroutine.</p></div>
+        </div>
+        <div class="paso">
+          <span class="paso-numero">2</span>
+          <div><strong>Mutex en el inventario</strong><p>Un <code>sync.RWMutex</code> por producto impide que dos compras modifiquen el stock a la vez.</p></div>
+        </div>
+        <div class="paso">
+          <span class="paso-numero">3</span>
+          <div><strong>Checkout atómico</strong><p>Se reserva el stock antes de cobrar: o se completa todo o no cambia nada.</p></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <form id="form-concurrencia" class="fila-formulario">
+          <label>Stock disponible <input name="stock" type="number" min="1" value="5" required></label>
+          <label>Clientes simultáneos <input name="clientes" type="number" min="1" max="500" value="40" required></label>
+          <button type="submit" class="boton primario"><span data-icono="rayo"></span> Lanzar compras</button>
+        </form>
+        <p class="tenue pequeno">
+          El navegador limita a unas 6 conexiones simultáneas por servidor. Para una carga masiva real se usa el
+          simulador en Go: <code>go run ./cmd/simulador</code>.
+        </p>
+        <div id="resultado-concurrencia"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pie">
+    <div class="contenedor pie-fila">
+      <span><strong>Tienda Go</strong> · Proyecto integrador de Programación Orientada a Objetos · UIDE · 2026</span>
+      <span class="tenue">Go · POO · Concurrencia · Servicios web REST/JSON</span>
+    </div>
+  </footer>
+
+  <dialog id="dialogo-recibo" class="dialogo" aria-labelledby="recibo-titulo">
+    <div id="recibo-contenido"></div>
+  </dialog>
+
+  <div id="avisos" class="avisos" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
