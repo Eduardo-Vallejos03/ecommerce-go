@@ -197,26 +197,27 @@ func nuevosProductosDTO(productos []*catalogo.Producto) []ProductoDTO {
 // nuevoCarritoDTO debe llamarse dentro de tienda.ConCarrito, mientras el
 // carrito está bloqueado, para obtener una vista consistente.
 func nuevoCarritoDTO(id string, c *carrito.Carrito) CarritoDTO {
-	subtotal, descuento, iva, total := c.CalcularTotal()
-	items := make([]ItemCarritoDTO, 0)
-	for _, item := range c.GetItems() {
-		p := item.GetProducto()
+	// Una sola cotización: las líneas y los totales que ve el cliente salen
+	// de la misma lectura de precios y siempre cuadran entre sí.
+	cotizacion := c.Cotizar()
+	items := make([]ItemCarritoDTO, 0, len(cotizacion.Lineas))
+	for _, l := range cotizacion.Lineas {
 		items = append(items, ItemCarritoDTO{
-			ProductoID:     p.GetID(),
-			Nombre:         p.GetNombre(),
-			PrecioUnitario: p.GetPrecio(),
-			Cantidad:       item.GetCantidad(),
-			Subtotal:       item.Subtotal(),
+			ProductoID:     l.Producto.GetID(),
+			Nombre:         l.Producto.GetNombre(),
+			PrecioUnitario: l.PrecioUnitario,
+			Cantidad:       l.Cantidad,
+			Subtotal:       l.Subtotal,
 		})
 	}
 	return CarritoDTO{
 		ID:        id,
 		Items:     items,
-		Cupon:     c.GetCupon(),
-		Subtotal:  subtotal,
-		Descuento: descuento,
-		IVA:       iva,
-		Total:     total,
+		Cupon:     cotizacion.Cupon,
+		Subtotal:  cotizacion.Subtotal,
+		Descuento: cotizacion.Descuento,
+		IVA:       cotizacion.IVA,
+		Total:     cotizacion.Total,
 	}
 }
 

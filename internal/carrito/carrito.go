@@ -183,21 +183,67 @@ func (c *Carrito) CalcularIVA(baseImponible float64) float64 {
 	return baseImponible * ivaPorcentaje
 }
 
-// CalcularTotal compone subtotal, descuento del cupón e IVA para obtener el
-// monto final a cobrar en el checkout. Retorna los cuatro valores para que
-// el llamador pueda mostrarlos en el comprobante de la orden.
+// LineaCotizada es una línea del carrito con el precio "congelado" en el
+// momento de cotizar.
+type LineaCotizada struct {
+	Producto       *catalogo.Producto
+	PrecioUnitario float64
+	Cantidad       int
+	Subtotal       float64
+}
+
+// Cotizacion es una "fotografía" coherente del carrito: todas sus cifras se
+// calculan a partir de UNA sola lectura del precio de cada producto. Es un
+// objeto valor (se retorna por copia), por eso sus campos son públicos.
+type Cotizacion struct {
+	Lineas    []LineaCotizada
+	Cupon     string
+	Subtotal  float64
+	Descuento float64
+	IVA       float64
+	Total     float64
+}
+
+// Cotizar lee el precio de cada producto una única vez y calcula con esos
+// valores las líneas, el subtotal, el descuento, el IVA y el total.
+//
+// Corrección de un error de concurrencia: antes el checkout leía el precio
+// por separado para el total, para el precio unitario y para el subtotal de
+// cada línea. Cada lectura estaba protegida por el mutex del producto (no
+// había carrera de datos), pero si un administrador cambiaba el precio entre
+// una lectura y otra, la orden quedaba incoherente: se cobraba un total
+// calculado con un precio y las líneas mostraban otro.
 //
 // Cada monto se redondea a centavos en el momento en que se calcula (como en
 // una factura real), de modo que total = (subtotal - descuento) + iva se
-// cumple exactamente y no aparecen decimales residuales del tipo
-// 97.75000000000001 propios de la aritmética de punto flotante.
+// cumple exactamente.
+func (c *Carrito) Cotizar() Cotizacion {
+	cotizacion := Cotizacion{Cupon: c.cupon, Lineas: make([]LineaCotizada, 0, len(c.items))}
+	var subtotal float64
+	for _, item := range c.items {
+		precio := item.producto.GetPrecio() // la ÚNICA lectura del precio
+		linea := LineaCotizada{
+			Producto:       item.producto,
+			PrecioUnitario: precio,
+			Cantidad:       item.cantidad,
+			Subtotal:       redondear(precio * float64(item.cantidad)),
+		}
+		cotizacion.Lineas = append(cotizacion.Lineas, linea)
+		subtotal += linea.Subtotal
+	}
+	cotizacion.Subtotal = redondear(subtotal)
+	cotizacion.Descuento = redondear(c.CalcularDescuento(cotizacion.Subtotal))
+	baseImponible := redondear(cotizacion.Subtotal - cotizacion.Descuento)
+	cotizacion.IVA = redondear(c.CalcularIVA(baseImponible))
+	cotizacion.Total = redondear(baseImponible + cotizacion.IVA)
+	return cotizacion
+}
+
+// CalcularTotal retorna subtotal, descuento del cupón, IVA y monto final a
+// cobrar, tomados de una cotización coherente del carrito (ver Cotizar).
 func (c *Carrito) CalcularTotal() (subtotal, descuento, iva, total float64) {
-	subtotal = redondear(c.CalcularSubtotal())
-	descuento = redondear(c.CalcularDescuento(subtotal))
-	baseImponible := redondear(subtotal - descuento)
-	iva = redondear(c.CalcularIVA(baseImponible))
-	total = redondear(baseImponible + iva)
-	return subtotal, descuento, iva, total
+	cotizacion := c.Cotizar()
+	return cotizacion.Subtotal, cotizacion.Descuento, cotizacion.IVA, cotizacion.Total
 }
 
 // redondear lleva un monto monetario a 2 decimales (centavos).

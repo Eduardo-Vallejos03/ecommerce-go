@@ -183,25 +183,25 @@ func NewOrden(c *carrito.Carrito, pago MetodoPago) (*Orden, error) {
 		return nil, errors.New("debe seleccionarse un método de pago")
 	}
 
-	subtotal, descuento, iva, total := c.CalcularTotal()
-
-	// Se toma la "fotografía" de cada ítem ANTES de cobrar, copiando sus
-	// datos por valor para que la orden no dependa del catálogo.
-	itemsCarrito := c.GetItems()
-	lineas := make([]LineaOrden, 0, len(itemsCarrito))
-	for _, item := range itemsCarrito {
-		p := item.GetProducto()
+	// Se toma la "fotografía" del carrito ANTES de cobrar: Cotizar lee el
+	// precio de cada producto una sola vez y calcula con esos valores las
+	// líneas y los totales, así lo cobrado coincide siempre con el detalle
+	// aunque un precio cambie en paralelo. Los datos se copian por valor
+	// para que la orden no dependa del catálogo.
+	cotizacion := c.Cotizar()
+	lineas := make([]LineaOrden, 0, len(cotizacion.Lineas))
+	for _, l := range cotizacion.Lineas {
 		lineas = append(lineas, LineaOrden{
-			productoID:     p.GetID(),
-			nombre:         p.GetNombre(),
-			categoria:      p.GetCategoria(),
-			precioUnitario: p.GetPrecio(),
-			cantidad:       item.GetCantidad(),
-			subtotal:       item.Subtotal(),
+			productoID:     l.Producto.GetID(),
+			nombre:         l.Producto.GetNombre(),
+			categoria:      l.Producto.GetCategoria(),
+			precioUnitario: l.PrecioUnitario,
+			cantidad:       l.Cantidad,
+			subtotal:       l.Subtotal,
 		})
 	}
 
-	comprobante, err := pago.ProcesarPago(total)
+	comprobante, err := pago.ProcesarPago(cotizacion.Total)
 	if err != nil {
 		// Se envuelven dos errores a la vez (Go 1.20+): el centinela
 		// ErrPagoRechazado y el motivo concreto del método de pago.
@@ -212,10 +212,10 @@ func NewOrden(c *carrito.Carrito, pago MetodoPago) (*Orden, error) {
 		id:          uuid.NewString(),
 		fecha:       time.Now(),
 		items:       lineas,
-		subtotal:    subtotal,
-		descuento:   descuento,
-		iva:         iva,
-		total:       total,
+		subtotal:    cotizacion.Subtotal,
+		descuento:   cotizacion.Descuento,
+		iva:         cotizacion.IVA,
+		total:       cotizacion.Total,
 		metodoPago:  pago.Nombre(),
 		comprobante: comprobante,
 	}, nil

@@ -258,6 +258,9 @@ func TestAuditoria(t *testing.T) {
 func TestNotificadorCorreo(t *testing.T) {
 	var salida bytes.Buffer
 	n := eventos.NewNotificadorCorreo(newLogger(&salida), 0)
+	if n.Nombre() == "" {
+		t.Error("el notificador debería tener nombre")
+	}
 	_ = n.Procesar(eventos.Evento{Tipo: eventos.OrdenConfirmada, Referencia: "1234567890ab", Monto: 906.91})
 	_ = n.Procesar(eventos.Evento{Tipo: eventos.StockBajo, Detalle: "quedan 2 unidades de Laptop"})
 	_ = n.Procesar(eventos.Evento{Tipo: eventos.PagoRechazado}) // no envía correo

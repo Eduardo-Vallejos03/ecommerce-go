@@ -91,7 +91,7 @@ func TestMetodoPago_Polimorfismo(t *testing.T) {
 }
 
 func TestNewOrden(t *testing.T) {
-	c, laptop, _ := carritoDeReferencia(t)
+	c, laptop, cafe := carritoDeReferencia(t)
 	pago, _ := ordenes.NewPagoTarjeta("4111111111111111", 5000)
 
 	orden, err := ordenes.NewOrden(c, pago)
@@ -119,6 +119,9 @@ func TestNewOrden(t *testing.T) {
 	lineas := orden.GetItems()
 	if len(lineas) != 2 || lineas[0].GetPrecioUnitario() != 850 || lineas[0].GetSubtotal() != 850 {
 		t.Errorf("la orden cambió al modificar el producto: %+v", lineas)
+	}
+	if lineas[0].GetProductoID() != laptop.GetID() || lineas[1].GetProductoID() != cafe.GetID() {
+		t.Error("cada línea debería conservar el id de su producto")
 	}
 	if lineas[1].GetNombre() != "Café" || lineas[1].GetCategoria() != "Alimentos" || lineas[1].GetCantidad() != 3 || lineas[1].GetSubtotal() != 26.25 {
 		t.Errorf("línea del café incorrecta: %+v", lineas[1])

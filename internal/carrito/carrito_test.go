@@ -194,3 +194,34 @@ func TestResumir(t *testing.T) {
 		}
 	}
 }
+
+// La cotización calcula todo a partir de una sola lectura de precios y sus
+// cifras cuadran entre sí y con CalcularTotal.
+func TestCotizar(t *testing.T) {
+	laptop := nuevoProducto(t, "Laptop", 850, 10)
+	cafe := nuevoProducto(t, "Café", 8.75, 200)
+	c := carrito.NewCarrito()
+	_ = c.AgregarItem(laptop, 1)
+	_ = c.AgregarItem(cafe, 3)
+	_ = c.SetCupon("desc10")
+
+	cot := c.Cotizar()
+	if len(cot.Lineas) != 2 || cot.Lineas[1].PrecioUnitario != 8.75 || cot.Lineas[1].Subtotal != 26.25 || cot.Lineas[1].Producto != cafe {
+		t.Fatalf("líneas: %+v", cot.Lineas)
+	}
+	if cot.Cupon != "desc10" || cot.Subtotal != 876.25 || cot.Descuento != 87.63 || cot.IVA != 118.29 || cot.Total != 906.91 {
+		t.Errorf("cotización: %+v", cot)
+	}
+	if c.CalcularSubtotal() != cot.Subtotal {
+		t.Errorf("CalcularSubtotal() = %v, se esperaba %v", c.CalcularSubtotal(), cot.Subtotal)
+	}
+	subtotal, descuento, iva, total := c.CalcularTotal()
+	if subtotal != cot.Subtotal || descuento != cot.Descuento || iva != cot.IVA || total != cot.Total {
+		t.Error("CalcularTotal debería coincidir con Cotizar")
+	}
+	// La cotización es una foto: cambiar el precio después no la altera.
+	_ = cafe.SetPrecio(100)
+	if cot.Lineas[1].PrecioUnitario != 8.75 || cot.Total != 906.91 {
+		t.Error("una cotización ya emitida no debería cambiar")
+	}
+}
