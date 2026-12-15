@@ -81,13 +81,16 @@ type ItemCarritoDTO struct {
 
 // CarritoDTO representa un carrito con sus totales calculados.
 type CarritoDTO struct {
-	ID        string           `json:"id"`
-	Items     []ItemCarritoDTO `json:"items"`
-	Cupon     string           `json:"cupon,omitempty"`
-	Subtotal  float64          `json:"subtotal"`
-	Descuento float64          `json:"descuento"`
-	IVA       float64          `json:"iva"`
-	Total     float64          `json:"total"`
+	ID    string           `json:"id"`
+	Items []ItemCarritoDTO `json:"items"`
+	// Cupon se envía siempre (también vacío, ""): con omitempty, un
+	// cliente que actualiza su copia del carrito con cada respuesta nunca se
+	// enteraba de que el cupón se había quitado.
+	Cupon     string  `json:"cupon"`
+	Subtotal  float64 `json:"subtotal"`
+	Descuento float64 `json:"descuento"`
+	IVA       float64 `json:"iva"`
+	Total     float64 `json:"total"`
 }
 
 // SolicitudAgregarItem es el cuerpo de POST /api/carritos/{id}/items.

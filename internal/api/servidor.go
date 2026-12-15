@@ -17,9 +17,11 @@
 package api
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/Eduardo-Vallejos03/ecommerce-go/internal/eventos"
@@ -85,10 +87,11 @@ func (s *Servidor) Handler() http.Handler {
 	// 15. Actividad del bus de eventos (canales y goroutines)
 	mux.HandleFunc("GET /api/eventos", s.listarEventos)
 
-	// Cualquier otra ruta bajo /api/ responde 404 en JSON (en lugar del
-	// texto plano por defecto de net/http), para que los clientes siempre
-	// reciban el mismo formato de error.
-	mux.HandleFunc("/api/", s.rutaNoEncontrada)
+	// Cualquier otra ruta bajo /api/ responde en JSON (en lugar del texto
+	// plano por defecto de net/http): 405 si la ruta existe con otro método
+	// y 404 si no existe, para que los clientes siempre reciban el mismo
+	// formato de error.
+	mux.HandleFunc("/api/", s.rutaNoEncontrada(mux))
 
 	// Los middleware envuelven al mux como capas: primero se recupera de
 	// cualquier panic y luego se registra cada solicitud en el log.
@@ -105,11 +108,46 @@ func (s *Servidor) health(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// rutaNoEncontrada responde 404 en JSON para rutas o métodos no definidos.
-func (s *Servidor) rutaNoEncontrada(w http.ResponseWriter, r *http.Request) {
-	escribirJSON(w, http.StatusNotFound, ErrorDTO{
-		Error: "no existe el servicio " + r.Method + " " + r.URL.Path,
-	})
+// rutaNoEncontrada responde en JSON a las solicitudes que no coinciden con
+// ningún servicio:
+//   - 405 Method Not Allowed, con el encabezado Allow, si la ruta existe
+//     pero con otros métodos (por ejemplo PUT /api/productos);
+//   - 404 Not Found si la ruta no existe.
+//
+// Corrección: antes respondía siempre 404, porque este atrapa-todo "/api/"
+// (que acepta cualquier método) le ganaba al 405 automático de net/http.
+func (s *Servidor) rutaNoEncontrada(mux *http.ServeMux) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if permitidos := metodosPermitidos(mux, r); len(permitidos) > 0 {
+			lista := strings.Join(permitidos, ", ")
+			w.Header().Set("Allow", lista)
+			escribirJSON(w, http.StatusMethodNotAllowed, ErrorDTO{
+				Error: fmt.Sprintf("método %s no permitido para %s (usa %s)", r.Method, r.URL.Path, lista),
+			})
+			return
+		}
+		escribirJSON(w, http.StatusNotFound, ErrorDTO{
+			Error: "no existe el servicio " + r.Method + " " + r.URL.Path,
+		})
+	}
+}
+
+// metodosPermitidos pregunta al enrutador qué servicio atendería la misma
+// ruta con cada método HTTP, y retorna los métodos que tienen un servicio
+// propio (en orden alfabético).
+func metodosPermitidos(mux *http.ServeMux, r *http.Request) []string {
+	var permitidos []string
+	for _, metodo := range []string{http.MethodDelete, http.MethodGet, http.MethodPatch, http.MethodPost, http.MethodPut} {
+		if metodo == r.Method {
+			continue
+		}
+		prueba := r.Clone(r.Context())
+		prueba.Method = metodo
+		if _, patron := mux.Handler(prueba); patron != "" && patron != "/api/" {
+			permitidos = append(permitidos, metodo)
+		}
+	}
+	return permitidos
 }
 
 // grabadorEstado envuelve un http.ResponseWriter para recordar el código de
