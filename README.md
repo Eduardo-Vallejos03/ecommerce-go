@@ -9,7 +9,7 @@ Tienda en línea con **interfaz web, 15 servicios web REST en JSON, consola (CLI
 | **Asignatura** | Programación Orientada a Objetos, paralelo 1-SIN-3A |
 | **Docente** | Héctor Guillermo Avalos Silva |
 | **Integrante** | Steven Eduardo Vallejos Paz (trabajo individual) |
-| **Fecha** | 14 de diciembre de 2026 |
+| **Fecha** | 15 de diciembre de 2026 |
 | **Entrega** | Proyecto final integrador (unidades 1 a 4) |
 
 ## Objetivo del programa
@@ -74,10 +74,24 @@ ecommerce-go/
 ├── pruebas/
 │   ├── aceptacion/    9 historias de usuario de punta a punta
 │   └── interfaz/      prueba de la interfaz en Chrome sin ventana
-└── docs/PRUEBAS.md    informe de pruebas, resultados y errores encontrados
+└── docs/
+    ├── PRUEBAS.md     informe de pruebas, resultados y errores encontrados
+    └── diagramas/     diagrama de clases (PNG y .drawio editable)
 ```
 
 **Capas:** la interfaz web y los clientes HTTP llaman a la **API** (`internal/api`). La API traduce JSON ↔ objetos y errores ↔ códigos HTTP. La **lógica de negocio** vive en `tienda`, `catalogo`, `carrito` y `ordenes`, que no saben nada de HTTP. Por eso la misma lógica la usan también la CLI y las pruebas.
+
+### Diagrama de clases
+
+Está dividido en dos vistas para que se pueda leer. El archivo editable está en [`docs/diagramas/diagrama-clases.drawio`](docs/diagramas/diagrama-clases.drawio) y se abre en [draw.io](https://app.diagrams.net).
+
+**Vista 1. Dominio (POO):** encapsulación, composición e interfaces `MetodoPago` y `Mostrable`.
+
+![Diagrama de clases: dominio](docs/diagramas/diagrama-clases-1-dominio.png)
+
+**Vista 2. Concurrencia y web:** aplicación, API, bus de eventos y simulador.
+
+![Diagrama de clases: concurrencia y web](docs/diagramas/diagrama-clases-2-concurrencia-web.png)
 
 ### Concurrencia
 
